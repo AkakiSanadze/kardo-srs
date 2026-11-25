@@ -224,6 +224,40 @@ export async function deleteDeckCascade(deckId) {
 
 // --- Cards CRUD ---
 
+/**
+ * Pure helper that constructs a normalized card record for creation or update.
+ * Preserves SM-2 progress on edit and allows explicitly clearing images with `null`.
+ */
+export function buildCardRecord(draft, existing = null, { now = new Date().toISOString(), today = toLocalDateKey(), generateCardId = () => generateId('card') } = {}) {
+  const deckId = String(draft.deckId || '').trim();
+  const front = String(draft.front ?? '').trim();
+  if (!deckId) throw new Error('DECK_REQUIRED');
+  if (!front) throw new Error('FRONT_REQUIRED');
+
+  const base = existing || {
+    id: draft.id || generateCardId(),
+    repetitions: 0,
+    interval: 0,
+    easeFactor: 2.5,
+    lapses: 0,
+    dueDate: today,
+    lastReviewedAt: null,
+    createdAt: now
+  };
+
+  return {
+    ...base,
+    deckId,
+    type: draft.type === 'cloze' ? 'cloze' : 'basic',
+    front,
+    back: String(draft.back ?? '').trim(),
+    frontImage: draft.frontImage !== undefined ? draft.frontImage : (existing?.frontImage ?? null),
+    backImage: draft.backImage !== undefined ? draft.backImage : (existing?.backImage ?? null),
+    tags: Array.isArray(draft.tags) ? draft.tags.map((t) => String(t).trim()).filter(Boolean) : [],
+    updatedAt: now
+  };
+}
+
 export async function saveCard(draft) {
   const db = await openDB();
   const now = new Date().toISOString();
@@ -231,49 +265,8 @@ export async function saveCard(draft) {
   const tx = db.transaction('cards', 'readwrite');
   const store = tx.objectStore('cards');
 
-  let card;
-  if (draft.id) {
-    const existing = await reqToPromise(store.get(draft.id));
-    card = {
-      ...(existing || {
-        id: draft.id,
-        repetitions: 0,
-        interval: 0,
-        easeFactor: 2.5,
-        lapses: 0,
-        dueDate: today,
-        lastReviewedAt: null,
-        createdAt: now
-      }),
-      deckId: draft.deckId,
-      type: draft.type === 'cloze' ? 'cloze' : 'basic',
-      front: String(draft.front).trim(),
-      back: String(draft.back || '').trim(),
-      frontImage: draft.frontImage ?? existing?.frontImage ?? null,
-      backImage: draft.backImage ?? existing?.backImage ?? null,
-      tags: Array.isArray(draft.tags) ? draft.tags : [],
-      updatedAt: now
-    };
-  } else {
-    card = {
-      id: generateId('card'),
-      deckId: draft.deckId,
-      type: draft.type === 'cloze' ? 'cloze' : 'basic',
-      front: String(draft.front).trim(),
-      back: String(draft.back || '').trim(),
-      frontImage: draft.frontImage || null,
-      backImage: draft.backImage || null,
-      tags: Array.isArray(draft.tags) ? draft.tags : [],
-      repetitions: 0,
-      interval: 0,
-      easeFactor: 2.5,
-      lapses: 0,
-      dueDate: today,
-      lastReviewedAt: null,
-      createdAt: now,
-      updatedAt: now
-    };
-  }
+  const existing = draft.id ? await reqToPromise(store.get(draft.id)) : null;
+  const card = buildCardRecord(draft, existing, { now, today });
 
   store.put(card);
   await txDone(tx);

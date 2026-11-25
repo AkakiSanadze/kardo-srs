@@ -7,6 +7,7 @@ import {
   validateBackupPayload,
   planImportMerge
 } from '../js/backup.js';
+import { buildCardRecord } from '../js/db.js';
 
 test('createBackupPayload and validateBackupPayload round-trip cleanly', () => {
   const payload = createBackupPayload(
@@ -75,4 +76,66 @@ test('planImportMerge merges without duplicates and updates newer cards; replace
   assert.equal(replaced.decks[0].id, 'd2');
   assert.equal(replaced.cards.length, 1);
   assert.equal(replaced.reviewLogs.length, 0);
+});
+
+test('buildCardRecord creates new cards, preserves SM-2 on edit, allows clearing images, and validates required fields', () => {
+  const created = buildCardRecord(
+    {
+      deckId: 'd1',
+      type: 'cloze',
+      front: '  Capital is {{Tbilisi}}  ',
+      back: '  Georgia  ',
+      frontImage: 'data:image/webp;base64,AAA',
+      backImage: null,
+      tags: [' geo ', '', 'capitals']
+    },
+    null,
+    { now: '2026-11-25T18:00:00.000Z', today: '2026-11-25', generateCardId: () => 'card_1' }
+  );
+
+  assert.equal(created.id, 'card_1');
+  assert.equal(created.deckId, 'd1');
+  assert.equal(created.type, 'cloze');
+  assert.equal(created.front, 'Capital is {{Tbilisi}}');
+  assert.equal(created.back, 'Georgia');
+  assert.equal(created.frontImage, 'data:image/webp;base64,AAA');
+  assert.equal(created.backImage, null);
+  assert.deepEqual(created.tags, ['geo', 'capitals']);
+  assert.equal(created.repetitions, 0);
+  assert.equal(created.dueDate, '2026-11-25');
+
+  // Editing an existing card preserves SM-2 stats and allows explicitly removing frontImage with null
+  const existing = {
+    ...created,
+    repetitions: 3,
+    interval: 15,
+    easeFactor: 2.6,
+    lapses: 1,
+    dueDate: '2026-12-10',
+    lastReviewedAt: '2026-11-25T18:05:00.000Z'
+  };
+  const edited = buildCardRecord(
+    {
+      id: existing.id,
+      deckId: 'd1',
+      type: 'basic',
+      front: 'Updated Q',
+      back: 'Updated A',
+      frontImage: null,
+      backImage: undefined,
+      tags: ['updated']
+    },
+    existing,
+    { now: '2026-11-25T19:00:00.000Z', today: '2026-11-25' }
+  );
+
+  assert.equal(edited.repetitions, 3);
+  assert.equal(edited.interval, 15);
+  assert.equal(edited.easeFactor, 2.6);
+  assert.equal(edited.frontImage, null);
+  assert.equal(edited.backImage, null);
+  assert.equal(edited.updatedAt, '2026-11-25T19:00:00.000Z');
+
+  assert.throws(() => buildCardRecord({ deckId: '', front: 'Q' }), /DECK_REQUIRED/);
+  assert.throws(() => buildCardRecord({ deckId: 'd1', front: '   ' }), /FRONT_REQUIRED/);
 });

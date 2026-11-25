@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kardo-srs-v2';
+const CACHE_NAME = 'kardo-srs-v3';
 
 const PRECACHE_ASSETS = [
   './',

@@ -61,6 +61,7 @@ const state = {
   },
   editingDeckId: null,
   selectedDeckColor: DECK_COLORS[0],
+  pendingModalAfterDeckCreate: null,
   editingCardId: null,
   cardModalFrontImage: null,
   cardModalBackImage: null,
@@ -148,6 +149,10 @@ async function refreshData() {
   state.lastBackupAt = getLastBackupAt();
   state.syncToken = getSyncToken();
   state.lastSyncAt = getLastSyncAt();
+
+  if (state.cardFilters.deckId !== 'all' && !decks.some((d) => d.id === state.cardFilters.deckId)) {
+    state.cardFilters.deckId = 'all';
+  }
 }
 
 function queueCloudSync() {
@@ -361,8 +366,10 @@ const actions = {
     showToast(t(state.lang, 'toastExported'));
   },
 
-  async openCardModal(cardId = null) {
+  async openCardModal(cardId = null, preferredDeckId = null) {
     if (state.decks.length === 0) {
+      state.pendingModalAfterDeckCreate = 'card';
+      showToast(t(state.lang, 'toastCreateDeckFirst'));
       actions.openDeckModal();
       return;
     }
@@ -385,10 +392,15 @@ const actions = {
       .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
       .join('');
 
-    if (existing) {
-      deckSelect.value = existing.deckId;
-    } else if (state.cardFilters.deckId !== 'all') {
-      deckSelect.value = state.cardFilters.deckId;
+    const deckIdCandidates = [
+      existing?.deckId,
+      preferredDeckId,
+      state.cardFilters.deckId !== 'all' ? state.cardFilters.deckId : null,
+      state.decks[0]?.id
+    ];
+    const resolvedDeckId = deckIdCandidates.find((id) => id && state.decks.some((d) => d.id === id));
+    if (resolvedDeckId) {
+      deckSelect.value = resolvedDeckId;
     }
 
     typeSelect.value = existing?.type || 'basic';
@@ -409,8 +421,10 @@ const actions = {
     queueCloudSync();
   },
 
-  openBulkModal() {
+  openBulkModal(preferredDeckId = null) {
     if (state.decks.length === 0) {
+      state.pendingModalAfterDeckCreate = 'bulk';
+      showToast(t(state.lang, 'toastCreateDeckFirst'));
       actions.openDeckModal();
       return;
     }
@@ -422,8 +436,14 @@ const actions = {
     deckSelect.innerHTML = state.decks
       .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
       .join('');
-    if (state.cardFilters.deckId !== 'all') {
-      deckSelect.value = state.cardFilters.deckId;
+    const deckIdCandidates = [
+      preferredDeckId,
+      state.cardFilters.deckId !== 'all' ? state.cardFilters.deckId : null,
+      state.decks[0]?.id
+    ];
+    const resolvedDeckId = deckIdCandidates.find((id) => id && state.decks.some((d) => d.id === id));
+    if (resolvedDeckId) {
+      deckSelect.value = resolvedDeckId;
     }
     textInput.value = '';
     tagsInput.value = '';
@@ -572,6 +592,10 @@ function setupDialogs() {
 
   // Deck Dialog
   const deckDialog = document.getElementById('deck-dialog');
+  deckDialog.addEventListener('close', () => {
+    state.pendingModalAfterDeckCreate = null;
+  });
+
   document.getElementById('deck-color-swatches').onclick = (e) => {
     const sw = e.target.closest('[data-color]');
     if (!sw) return;
@@ -586,18 +610,30 @@ function setupDialogs() {
     const name = document.getElementById('deck-name-input').value.trim();
     if (!name) return;
     const description = document.getElementById('deck-desc-input').value.trim();
+    const nextModal = state.pendingModalAfterDeckCreate;
 
-    await saveDeck({
-      id: state.editingDeckId,
-      name,
-      description,
-      color: state.selectedDeckColor
-    });
-    await refreshData();
-    deckDialog.close();
-    showToast(t(state.lang, 'toastSaved'));
-    renderApp();
-    queueCloudSync();
+    try {
+      const savedDeck = await saveDeck({
+        id: state.editingDeckId,
+        name,
+        description,
+        color: state.selectedDeckColor
+      });
+      await refreshData();
+      state.pendingModalAfterDeckCreate = null;
+      deckDialog.close();
+      showToast(t(state.lang, 'toastSaved'));
+      renderApp();
+      queueCloudSync();
+
+      if (nextModal === 'card') {
+        actions.openCardModal(null, savedDeck.id);
+      } else if (nextModal === 'bulk') {
+        actions.openBulkModal(savedDeck.id);
+      }
+    } catch {
+      showToast(t(state.lang, 'toastSaveError'));
+    }
   };
 
   // Card Dialog
@@ -684,13 +720,30 @@ function setupDialogs() {
     syncCardModalUI();
   });
 
-  document.getElementById('card-form').onsubmit = async (e) => {
+  const cardForm = document.getElementById('card-form');
+  cardForm.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      cardForm.requestSubmit();
+    }
+  });
+
+  cardForm.onsubmit = async (e) => {
     e.preventDefault();
-    const deckId = document.getElementById('card-deck-select').value;
+    const deckSelect = document.getElementById('card-deck-select');
+    const deckId = deckSelect.value || state.decks[0]?.id || '';
     const type = typeSelect.value;
     const front = frontInput.value.trim();
     const back = backInput.value.trim();
-    if (!deckId || !front) return;
+    if (!front) {
+      frontInput.focus();
+      showToast(t(state.lang, 'toastCardFrontRequired'));
+      return;
+    }
+    if (!deckId) {
+      showToast(t(state.lang, 'toastSaveError'));
+      return;
+    }
 
     const tags = document
       .getElementById('card-tags-input')
@@ -698,27 +751,31 @@ function setupDialogs() {
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const saved = await saveCard({
-      id: state.editingCardId,
-      deckId,
-      type,
-      front,
-      back,
-      frontImage: state.cardModalFrontImage,
-      backImage: state.cardModalBackImage,
-      tags
-    });
+    try {
+      const saved = await saveCard({
+        id: state.editingCardId,
+        deckId,
+        type,
+        front,
+        back,
+        frontImage: state.cardModalFrontImage,
+        backImage: state.cardModalBackImage,
+        tags
+      });
 
-    // If edited during active study session, reflect immediately in queue
-    if (state.studySession) {
-      state.studySession.queue = state.studySession.queue.map((c) => (c.id === saved.id ? saved : c));
+      // If edited during active study session, reflect immediately in queue
+      if (state.studySession) {
+        state.studySession.queue = state.studySession.queue.map((c) => (c.id === saved.id ? saved : c));
+      }
+
+      await refreshData();
+      cardDialog.close();
+      showToast(t(state.lang, 'toastSaved'));
+      renderApp();
+      queueCloudSync();
+    } catch {
+      showToast(t(state.lang, 'toastSaveError'));
     }
-
-    await refreshData();
-    cardDialog.close();
-    showToast(t(state.lang, 'toastSaved'));
-    renderApp();
-    queueCloudSync();
   };
 
   // Bulk Import Dialog
@@ -726,7 +783,7 @@ function setupDialogs() {
   document.getElementById('bulk-text-input').oninput = updateBulkPreviewCount;
   document.getElementById('bulk-form').onsubmit = async (e) => {
     e.preventDefault();
-    const deckId = document.getElementById('bulk-deck-select').value;
+    const deckId = document.getElementById('bulk-deck-select').value || state.decks[0]?.id || '';
     const rawText = document.getElementById('bulk-text-input').value;
     const sharedTags = document
       .getElementById('bulk-tags-input')
@@ -737,12 +794,16 @@ function setupDialogs() {
     const { items } = parseBulkText(rawText);
     if (!deckId || items.length === 0) return;
 
-    await saveBulkCards(deckId, items, sharedTags);
-    await refreshData();
-    bulkDialog.close();
-    showToast(t(state.lang, 'toastImported', { decks: 0, cards: items.length }));
-    renderApp();
-    queueCloudSync();
+    try {
+      await saveBulkCards(deckId, items, sharedTags);
+      await refreshData();
+      bulkDialog.close();
+      showToast(t(state.lang, 'toastImported', { decks: 0, cards: items.length }));
+      renderApp();
+      queueCloudSync();
+    } catch {
+      showToast(t(state.lang, 'toastSaveError'));
+    }
   };
 }
 
