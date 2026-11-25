@@ -1,15 +1,15 @@
 /**
- * Vercel Serverless Function for two-way encrypted-token sync backed by a Private GitHub Gist.
+ * Vercel Serverless Function for two-way sync backed by a Private Vercel Blob store.
  * Env vars required on Vercel:
  *   - KARDO_SYNC_TOKEN (personal bearer token shared with Web UI & Hermes CLI)
- *   - GITHUB_TOKEN (GitHub PAT with `gist` scope, server-only)
- *   - KARDO_GIST_ID (private Gist ID storing `kardo-state.json`, server-only)
+ *   - BLOB_READ_WRITE_TOKEN (auto-injected by Vercel when linked to the private Blob store)
  */
 
 import crypto from 'node:crypto';
+import { get, put } from '@vercel/blob';
 import { createBackupPayload, validateBackupPayload, planSyncMerge } from '../js/backup.js';
 
-const GIST_FILENAME = 'kardo-state.json';
+const BLOB_PATHNAME = 'kardo-state.json';
 
 /**
  * Constant-time Bearer token check.
@@ -27,64 +27,27 @@ export function verifyBearerToken(authHeader, expectedToken) {
   return crypto.timingSafeEqual(providedBuf, expectedBuf);
 }
 
-async function readGistState(gistId, githubToken) {
-  const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-    headers: {
-      Authorization: `Bearer ${githubToken}`,
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'kardo-srs-sync'
-    }
-  });
-
-  if (!resp.ok) {
-    throw new Error(`GIST_READ_FAILED:${resp.status}`);
-  }
-
-  const gist = await resp.json();
-  const file = gist?.files?.[GIST_FILENAME];
-  if (!file) {
+async function readBlobState() {
+  const result = await get(BLOB_PATHNAME, { access: 'private', useCache: false });
+  if (!result || result.statusCode === 304 || !result.stream) {
     return { decks: [], cards: [], reviewLogs: [], deletedIds: {} };
   }
 
-  let content = file.content || '';
-  if (file.truncated && file.raw_url) {
-    const rawResp = await fetch(file.raw_url, {
-      headers: { Authorization: `Bearer ${githubToken}` }
-    });
-    if (!rawResp.ok) throw new Error(`GIST_RAW_FAILED:${rawResp.status}`);
-    content = await rawResp.text();
-  }
-
+  const content = await new Response(result.stream).text();
   if (!content.trim()) {
     return { decks: [], cards: [], reviewLogs: [], deletedIds: {} };
   }
-
   return validateBackupPayload(content);
 }
 
-async function writeGistState(gistId, githubToken, state) {
+async function writeBlobState(state) {
   const payload = createBackupPayload(state, { scope: 'all' });
-  const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${githubToken}`,
-      Accept: 'application/vnd.github+json',
-      'Content-Type': 'application/json',
-      'User-Agent': 'kardo-srs-sync'
-    },
-    body: JSON.stringify({
-      files: {
-        [GIST_FILENAME]: {
-          content: JSON.stringify(payload, null, 2)
-        }
-      }
-    })
+  await put(BLOB_PATHNAME, JSON.stringify(payload, null, 2), {
+    access: 'private',
+    contentType: 'application/json',
+    addRandomSuffix: false,
+    allowOverwrite: true
   });
-
-  if (!resp.ok) {
-    throw new Error(`GIST_WRITE_FAILED:${resp.status}`);
-  }
-
   return payload;
 }
 
@@ -105,10 +68,9 @@ export default async function handler(req, res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
 
   const syncToken = process.env.KARDO_SYNC_TOKEN;
-  const githubToken = process.env.GITHUB_TOKEN;
-  const gistId = process.env.KARDO_GIST_ID;
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
-  if (!syncToken || !githubToken || !gistId) {
+  if (!syncToken || !blobToken) {
     res.status(500).json({ error: 'Server sync environment variables are not configured' });
     return;
   }
@@ -120,7 +82,7 @@ export default async function handler(req, res) {
 
   try {
     if (req.method === 'GET') {
-      const remoteState = await readGistState(gistId, githubToken);
+      const remoteState = await readBlobState();
       res.status(200).json(createBackupPayload(remoteState, { scope: 'all' }));
       return;
     }
@@ -142,15 +104,15 @@ export default async function handler(req, res) {
         return;
       }
 
-      const remoteState = await readGistState(gistId, githubToken);
+      const remoteState = await readBlobState();
       const merged = planSyncMerge(remoteState, incoming);
-      const savedPayload = await writeGistState(gistId, githubToken, merged);
+      const savedPayload = await writeBlobState(merged);
       res.status(200).json(savedPayload);
       return;
     }
 
     res.status(405).json({ error: 'Method Not Allowed' });
   } catch (err) {
-    res.status(502).json({ error: err.message || 'Sync upstream failure' });
+    res.status(502).json({ error: err.message || 'Blob storage sync failure' });
   }
 }

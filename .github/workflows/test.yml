@@ -18,5 +18,8 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Install server dependencies
+        run: npm ci
+
       - name: Run unit test suite
         run: node --test tests/*.test.js
