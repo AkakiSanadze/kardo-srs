@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var savedTheme = localStorage.getItem('kardo_theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        document.querySelector('meta[name="color-scheme"]').content = savedTheme;
+      }
+    } catch (e) {}
+  </script>
+  <title>Kardo — Spaced Repetition</title>
+  <meta name="description" content="Private, local-first Spaced Repetition flashcard platform for desktop and mobile." />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Kardo" />
+
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="./css/tokens.css" />
+  <link rel="stylesheet" href="./css/base.css" />
+  <link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <!-- Mobile Header -->
+  <header class="mobile-topbar">
+    <div style="display:flex; align-items:center; gap:8px;">
+      <img class="brand-icon" src="./icons/icon.svg" alt="Kardo" style="width:28px; height:28px;" />
+      <span class="brand-name" data-i18n="appName">Kardo</span>
+    </div>
+    <div class="mobile-topbar-actions">
+      <button type="button" id="mobile-theme-btn" class="btn btn-ghost btn-sm" aria-label="Theme">🌓</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-lang-toggle data-i18n="langToggle">EN</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Desktop Sidebar -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <img class="brand-icon" src="./icons/icon.svg" alt="Kardo" />
+          <div>
+            <div class="brand-name" data-i18n="appName">Kardo</div>
+            <div class="brand-tagline" data-i18n="appTagline">ჭკვიანი გამეორება</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="Main navigation">
+          <button type="button" class="nav-item is-active" data-nav="decks">
+            <span>🗂️</span>
+            <span data-i18n="navDecks">დასტები</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="cards">
+            <span>🃏</span>
+            <span data-i18n="navCards">ბარათები</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="stats">
+            <span>📊</span>
+            <span data-i18n="navStats">პროგრესი</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-controls">
+        <div class="control-row">
+          <span class="control-label" data-i18n="themeLabel">თემა</span>
+          <div class="segmented" role="group" aria-label="Theme">
+            <button type="button" data-theme-opt="system" data-i18n="themeSystem">სისტემური</button>
+            <button type="button" data-theme-opt="light" data-i18n="themeLight">ნათელი</button>
+            <button type="button" data-theme-opt="dark" data-i18n="themeDark">მუქი</button>
+          </div>
+        </div>
+        <div class="control-row">
+          <span class="control-label" data-i18n="langLabel">ენა</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-lang-toggle data-i18n="langToggle">EN</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main View Outlet -->
+    <main id="view-root" class="main-content"></main>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottombar" aria-label="Mobile navigation">
+    <button type="button" class="mobile-nav-btn is-active" data-nav="decks">
+      <span>🗂️</span>
+      <span data-i18n="navDecks">დასტები</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-nav="cards">
+      <span>🃏</span>
+      <span data-i18n="navCards">ბარათები</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-nav="stats">
+      <span>📊</span>
+      <span data-i18n="navStats">პროგრესი</span>
+    </button>
+  </nav>
+
+  <!-- Deck Create / Edit Modal -->
+  <dialog id="deck-dialog" class="modal" closedby="any" aria-labelledby="deck-dialog-title">
+    <div class="modal-header">
+      <h1 id="deck-dialog-title" class="modal-title" data-i18n="deckModalCreate">ახალი დასტა</h1>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+    </div>
+    <form id="deck-form">
+      <div class="modal-body">
+        <label class="field">
+          <span class="field-label" data-i18n="deckNameLabel">დასტის სახელი</span>
+          <input id="deck-name-input" type="text" class="input" data-i18n-placeholder="deckNamePlaceholder" required autofocus />
+        </label>
+        <label class="field">
+          <span class="field-label" data-i18n="deckDescLabel">აღწერა (არასავალდებულო)</span>
+          <input id="deck-desc-input" type="text" class="input" data-i18n-placeholder="deckDescPlaceholder" />
+        </label>
+        <div class="field">
+          <span class="field-label" data-i18n="deckColorLabel">აქცენტის ფერი</span>
+          <div id="deck-color-swatches" class="color-swatches"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="submit" class="btn btn-primary" data-i18n="saveBtn">შენახვა</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Card Create / Edit Modal -->
+  <dialog id="card-dialog" class="modal" closedby="closerequest" aria-labelledby="card-dialog-title">
+    <div class="modal-header">
+      <h1 id="card-dialog-title" class="modal-title" data-i18n="cardModalCreate">ახალი ბარათი</h1>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+    </div>
+    <form id="card-form">
+      <div class="modal-body">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+          <label class="field">
+            <span class="field-label" data-i18n="cardDeckLabel">დასტა</span>
+            <select id="card-deck-select" class="select" required></select>
+          </label>
+          <label class="field">
+            <span class="field-label" data-i18n="cardTypeLabel">ბარათის ტიპი</span>
+            <select id="card-type-select" class="select">
+              <option value="basic" data-i18n="cardTypeBasic">კლასიკური (წინა / უკანა)</option>
+              <option value="cloze" data-i18n="cardTypeCloze">Cloze ({{გამოტოვებული სიტყვა}})</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="field">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+            <span id="card-front-label" class="field-label" data-i18n="cardFrontLabel">წინა მხარე (Markdown)</span>
+            <div id="card-md-toolbar" class="md-toolbar">
+              <button type="button" class="md-tool-btn" data-md-tool="bold" data-i18n="toolbarBold">B</button>
+              <button type="button" class="md-tool-btn" data-md-tool="code" data-i18n="toolbarCode">Code</button>
+              <button type="button" class="md-tool-btn" data-md-tool="cloze" data-i18n="toolbarCloze">{{Cloze}}</button>
+              <button type="button" class="md-tool-btn" data-md-tool="image" data-i18n="toolbarImage">🖼️ სურათი</button>
+            </div>
+          </div>
+          <textarea id="card-front-input" class="textarea" required autofocus></textarea>
+          <span id="card-cloze-hint" class="field-hint" hidden data-i18n="clozeHelperHint">მინიშნებისთვის გამოიყენე {{პასუხი::მინიშნება}}</span>
+          <div id="card-front-img-preview" class="image-upload-row"></div>
+        </div>
+
+        <div class="field">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <span id="card-back-label" class="field-label" data-i18n="cardBackLabel">უკანა მხარე (პასუხი, Markdown)</span>
+            <button type="button" class="md-tool-btn" data-pick-img="back" data-i18n="toolbarImage">🖼️ სურათი</button>
+          </div>
+          <textarea id="card-back-input" class="textarea"></textarea>
+          <div id="card-back-img-preview" class="image-upload-row"></div>
+        </div>
+
+        <label class="field">
+          <span class="field-label" data-i18n="cardTagsLabel">ტეგები (მძიმით გამოყოფილი)</span>
+          <input id="card-tags-input" type="text" class="input" data-i18n-placeholder="cardTagsPlaceholder" placeholder="js, async, important" />
+        </label>
+
+        <div class="field">
+          <span class="field-label" data-i18n="livePreviewLabel">ცოცხალი წინასწარი ნახვა</span>
+          <div id="card-live-preview" class="preview-box"></div>
+        </div>
+
+        <input id="card-image-picker" type="file" accept="image/*" hidden />
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="submit" class="btn btn-primary" data-i18n="saveBtn">შენახვა</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Bulk Import Modal -->
+  <dialog id="bulk-dialog" class="modal" closedby="closerequest" aria-labelledby="bulk-dialog-title">
+    <div class="modal-header">
+      <h1 id="bulk-dialog-title" class="modal-title" data-i18n="bulkTitle">სწრაფი Bulk იმპორტი</h1>
+      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+    </div>
+    <form id="bulk-form">
+      <div class="modal-body">
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
+          <label class="field">
+            <span class="field-label" data-i18n="bulkDeckLabel">სამიზნე დასტა</span>
+            <select id="bulk-deck-select" class="select" required></select>
+          </label>
+          <label class="field">
+            <span class="field-label" data-i18n="bulkTagsLabel">საერთო ტეგები (არასავალდებულო)</span>
+            <input id="bulk-tags-input" type="text" class="input" placeholder="exam, ch1" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span class="field-label" data-i18n="bulkInputLabel">ჩასვი ბარათები (თითო ხაზზე თითო ბარათი)</span>
+          <textarea id="bulk-text-input" class="textarea" style="min-height:170px;" data-i18n-placeholder="bulkPlaceholder" required autofocus></textarea>
+          <span class="field-hint" data-i18n="bulkHint"></span>
+        </label>
+
+        <div id="bulk-preview-count" class="pill pill-due" style="align-self:flex-start;"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="submit" class="btn btn-primary" data-i18n="bulkImportSubmit">იმპორტი</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

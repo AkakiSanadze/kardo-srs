@@ -1,0 +1,10 @@
+{
+  "name": "kardo-srs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private, local-first Spaced Repetition (SM-2) PWA built with zero-build Vanilla HTML/CSS/JS.",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

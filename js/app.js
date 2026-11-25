@@ -1,0 +1,782 @@
+/**
+ * Kardo SRS main application controller, router, dialogs, and global shortcuts.
+ */
+
+import {
+  getAllDecks,
+  getAllCards,
+  getAllReviewLogs,
+  saveDeck,
+  deleteDeckCascade,
+  saveCard,
+  saveBulkCards,
+  deleteCardCascade,
+  recordReview,
+  undoReview,
+  exportAllData,
+  exportDeckData,
+  importAllData,
+  clearAllData,
+  loadSampleDeckData,
+  requestPersistentStorage,
+  isStoragePersisted,
+  getLastBackupAt
+} from './db.js';
+import { t } from './i18n.js';
+import { escapeHtml, renderMarkdown } from './markdown.js';
+import { parseBulkText, compressImage } from './importer.js';
+import { renderDecksView } from './views/decksView.js';
+import { renderStudyView, createStudySession, applyRatingToSession } from './views/studyView.js';
+import { renderCardsView } from './views/cardsView.js';
+import { renderStatsView } from './views/statsView.js';
+
+const THEME_KEY = 'kardo_theme';
+const LANG_KEY = 'kardo_lang';
+const DECK_COLORS = ['#4f46e5', '#059669', '#2563eb', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+
+const state = {
+  view: 'decks', // 'decks' | 'study' | 'cards' | 'stats'
+  lang: loadStoredLang(),
+  theme: loadStoredTheme(), // 'system' | 'light' | 'dark'
+  decks: [],
+  cards: [],
+  reviewLogs: [],
+  storagePersisted: false,
+  lastBackupAt: getLastBackupAt(),
+  studySession: null,
+  cardFilters: {
+    query: '',
+    deckId: 'all',
+    status: 'all',
+    tag: 'all'
+  },
+  editingDeckId: null,
+  selectedDeckColor: DECK_COLORS[0],
+  editingCardId: null,
+  cardModalFrontImage: null,
+  cardModalBackImage: null,
+  activeImageTarget: 'front'
+};
+
+function loadStoredLang() {
+  try {
+    const val = localStorage.getItem(LANG_KEY);
+    return val === 'en' ? 'en' : 'ka';
+  } catch {
+    return 'ka';
+  }
+}
+
+function loadStoredTheme() {
+  try {
+    const val = localStorage.getItem(THEME_KEY);
+    return val === 'light' || val === 'dark' ? val : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+function applyTheme(mode) {
+  state.theme = mode;
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  const content = mode === 'light' ? 'light' : mode === 'dark' ? 'dark' : 'light dark';
+  if (meta) meta.setAttribute('content', content);
+  try {
+    if (mode === 'system') localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+  updateChromeLabels();
+}
+
+function setLang(lang) {
+  state.lang = lang === 'en' ? 'en' : 'ka';
+  document.documentElement.lang = state.lang;
+  try {
+    localStorage.setItem(LANG_KEY, state.lang);
+  } catch {
+    // ignore
+  }
+  renderApp();
+}
+
+function showToast(message) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 2600);
+}
+
+function downloadJson(payload, filename) {
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function refreshData() {
+  const [decks, cards, reviewLogs, persisted] = await Promise.all([
+    getAllDecks(),
+    getAllCards(),
+    getAllReviewLogs(),
+    isStoragePersisted()
+  ]);
+  state.decks = decks;
+  state.cards = cards;
+  state.reviewLogs = reviewLogs;
+  state.storagePersisted = persisted;
+  state.lastBackupAt = getLastBackupAt();
+}
+
+function updateChromeLabels() {
+  const lang = state.lang;
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(lang, el.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(lang, el.dataset.i18nPlaceholder);
+  });
+
+  // Active nav indicator
+  const activeRoute = state.view === 'study' ? 'decks' : state.view;
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.nav === activeRoute);
+  });
+
+  // Theme segmented control
+  document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.themeOpt === state.theme);
+  });
+
+  // Mobile theme cycle icon
+  const mobileThemeBtn = document.getElementById('mobile-theme-btn');
+  if (mobileThemeBtn) {
+    mobileThemeBtn.textContent = state.theme === 'dark' ? '🌙' : state.theme === 'light' ? '☀️' : '🌓';
+  }
+}
+
+function renderApp() {
+  updateChromeLabels();
+  const main = document.getElementById('view-root');
+  if (!main) return;
+
+  const ctx = {
+    ...state,
+    filters: state.cardFilters,
+    session: state.studySession,
+    actions
+  };
+
+  if (state.view === 'decks') {
+    renderDecksView(main, ctx);
+  } else if (state.view === 'study' && state.studySession) {
+    renderStudyView(main, ctx);
+  } else if (state.view === 'cards') {
+    renderCardsView(main, ctx);
+  } else if (state.view === 'stats') {
+    renderStatsView(main, ctx);
+  } else {
+    state.view = 'decks';
+    renderDecksView(main, ctx);
+  }
+}
+
+// --- Actions ---
+const actions = {
+  navigate(view) {
+    if (view !== 'study') {
+      state.studySession = null;
+    }
+    state.view = view;
+    renderApp();
+  },
+
+  async loadSampleDeck() {
+    await loadSampleDeckData(state.lang);
+    await refreshData();
+    showToast(t(state.lang, 'toastSampleLoaded'));
+    renderApp();
+  },
+
+  startStudy(deckId = null, mode = 'due') {
+    state.studySession = createStudySession(state.cards, { deckId, mode });
+    state.view = 'study';
+    renderApp();
+  },
+
+  exitStudy() {
+    state.studySession = null;
+    state.view = 'decks';
+    renderApp();
+  },
+
+  revealCurrentCard() {
+    if (!state.studySession || state.studySession.queue.length === 0) return;
+    state.studySession.revealed = true;
+    renderApp();
+  },
+
+  async rateCurrentCard(rating) {
+    const session = state.studySession;
+    if (!session || session.queue.length === 0 || !session.revealed) return;
+
+    const { previousCard, updatedCard, wasRequeued } = applyRatingToSession(session, rating, new Date());
+    const { log } = await recordReview(updatedCard, rating, new Date());
+    session.undoStack.push({ previousCard, logId: log.id, wasRequeued });
+
+    await refreshData();
+    renderApp();
+  },
+
+  async undoLastReview() {
+    const session = state.studySession;
+    if (!session || session.undoStack.length === 0) return;
+
+    const entry = session.undoStack.pop();
+    if (entry.wasRequeued) {
+      // Remove the re-queued copy from the tail
+      const idx = session.queue.findLastIndex((c) => c.id === entry.previousCard.id);
+      if (idx !== -1) session.queue.splice(idx, 1);
+    } else {
+      session.completedCount = Math.max(0, session.completedCount - 1);
+    }
+
+    session.queue.unshift(entry.previousCard);
+    session.revealed = true;
+
+    await undoReview(entry.previousCard, entry.logId);
+    await refreshData();
+    showToast(t(state.lang, 'toastUndo'));
+    renderApp();
+  },
+
+  advancePracticeCard(requeue) {
+    const session = state.studySession;
+    if (!session || session.queue.length === 0) return;
+    const card = session.queue.shift();
+    if (requeue) {
+      session.queue.push(card);
+    } else {
+      session.completedCount++;
+    }
+    session.revealed = false;
+    renderApp();
+  },
+
+  async copyCode(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(t(state.lang, 'copiedCode'));
+    } catch {
+      // ignore clipboard restrictions
+    }
+  },
+
+  openDeckModal(deckId = null) {
+    const dialog = document.getElementById('deck-dialog');
+    const titleEl = document.getElementById('deck-dialog-title');
+    const nameInput = document.getElementById('deck-name-input');
+    const descInput = document.getElementById('deck-desc-input');
+    const swatchesEl = document.getElementById('deck-color-swatches');
+
+    state.editingDeckId = deckId;
+    const existing = deckId ? state.decks.find((d) => d.id === deckId) : null;
+
+    titleEl.textContent = t(state.lang, existing ? 'deckModalEdit' : 'deckModalCreate');
+    nameInput.value = existing ? existing.name : '';
+    descInput.value = existing ? existing.description || '' : '';
+    state.selectedDeckColor = existing ? existing.color || DECK_COLORS[0] : DECK_COLORS[0];
+
+    swatchesEl.innerHTML = DECK_COLORS.map(
+      (c) =>
+        `<button type="button" class="color-swatch ${c === state.selectedDeckColor ? 'is-selected' : ''}" data-color="${c}" style="background-color:${c}" aria-label="${c}"></button>`
+    ).join('');
+
+    dialog.showModal();
+  },
+
+  async deleteDeck(deckId) {
+    const deck = state.decks.find((d) => d.id === deckId);
+    if (!deck) return;
+    const count = state.cards.filter((c) => c.deckId === deckId).length;
+    if (!window.confirm(t(state.lang, 'confirmDeleteDeck', { name: deck.name, count }))) return;
+
+    await deleteDeckCascade(deckId);
+    await refreshData();
+    showToast(t(state.lang, 'toastDeleted'));
+    renderApp();
+  },
+
+  async exportDeck(deckId) {
+    const payload = await exportDeckData(deckId);
+    const safeName = (payload.deckName || 'deck').toLowerCase().replace(/[^a-z0-9-_]+/gi, '-');
+    downloadJson(payload, `kardo-${safeName}.json`);
+    showToast(t(state.lang, 'toastExported'));
+  },
+
+  async openCardModal(cardId = null) {
+    if (state.decks.length === 0) {
+      actions.openDeckModal();
+      return;
+    }
+
+    const dialog = document.getElementById('card-dialog');
+    const titleEl = document.getElementById('card-dialog-title');
+    const deckSelect = document.getElementById('card-deck-select');
+    const typeSelect = document.getElementById('card-type-select');
+    const frontInput = document.getElementById('card-front-input');
+    const backInput = document.getElementById('card-back-input');
+    const tagsInput = document.getElementById('card-tags-input');
+
+    const existing = cardId ? state.cards.find((c) => c.id === cardId) : null;
+    state.editingCardId = existing ? existing.id : null;
+    state.cardModalFrontImage = existing?.frontImage || null;
+    state.cardModalBackImage = existing?.backImage || null;
+
+    titleEl.textContent = t(state.lang, existing ? 'cardModalEdit' : 'cardModalCreate');
+    deckSelect.innerHTML = state.decks
+      .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
+      .join('');
+
+    if (existing) {
+      deckSelect.value = existing.deckId;
+    } else if (state.cardFilters.deckId !== 'all') {
+      deckSelect.value = state.cardFilters.deckId;
+    }
+
+    typeSelect.value = existing?.type || 'basic';
+    frontInput.value = existing?.front || '';
+    backInput.value = existing?.back || '';
+    tagsInput.value = (existing?.tags || []).join(', ');
+
+    syncCardModalUI();
+    dialog.showModal();
+  },
+
+  async deleteCard(cardId) {
+    if (!window.confirm(t(state.lang, 'confirmDeleteCard'))) return;
+    await deleteCardCascade(cardId);
+    await refreshData();
+    showToast(t(state.lang, 'toastDeleted'));
+    renderApp();
+  },
+
+  openBulkModal() {
+    if (state.decks.length === 0) {
+      actions.openDeckModal();
+      return;
+    }
+    const dialog = document.getElementById('bulk-dialog');
+    const deckSelect = document.getElementById('bulk-deck-select');
+    const textInput = document.getElementById('bulk-text-input');
+    const tagsInput = document.getElementById('bulk-tags-input');
+
+    deckSelect.innerHTML = state.decks
+      .map((d) => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`)
+      .join('');
+    if (state.cardFilters.deckId !== 'all') {
+      deckSelect.value = state.cardFilters.deckId;
+    }
+    textInput.value = '';
+    tagsInput.value = '';
+    updateBulkPreviewCount();
+    dialog.showModal();
+  },
+
+  async exportAll() {
+    const payload = await exportAllData();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    downloadJson(payload, `kardo-backup-${dateStamp}.json`);
+    state.lastBackupAt = getLastBackupAt();
+    showToast(t(state.lang, 'toastExported'));
+    renderApp();
+  },
+
+  async importBackup(text, mode) {
+    try {
+      const stats = await importAllData(text, mode);
+      await refreshData();
+      showToast(
+        t(state.lang, 'toastImported', {
+          decks: stats.decksAdded,
+          cards: stats.cardsAdded + stats.cardsUpdated
+        })
+      );
+      renderApp();
+    } catch {
+      showToast(t(state.lang, 'toastImportError'));
+    }
+  },
+
+  async clearAll() {
+    if (!window.confirm(t(state.lang, 'confirmClearAll'))) return;
+    await clearAllData();
+    state.studySession = null;
+    await refreshData();
+    showToast(t(state.lang, 'toastDeleted'));
+    renderApp();
+  }
+};
+
+// --- Modal Wiring & Helpers ---
+
+function syncCardModalUI() {
+  const lang = state.lang;
+  const type = document.getElementById('card-type-select').value;
+  const frontLabel = document.getElementById('card-front-label');
+  const backLabel = document.getElementById('card-back-label');
+  const clozeHint = document.getElementById('card-cloze-hint');
+  const frontVal = document.getElementById('card-front-input').value;
+  const backVal = document.getElementById('card-back-input').value;
+  const previewEl = document.getElementById('card-live-preview');
+
+  frontLabel.textContent = t(lang, type === 'cloze' ? 'cardFrontClozeLabel' : 'cardFrontLabel');
+  backLabel.textContent = t(lang, type === 'cloze' ? 'cardBackNoteLabel' : 'cardBackLabel');
+  clozeHint.hidden = type !== 'cloze';
+
+  const frontHtml = renderMarkdown(frontVal, { cloze: type === 'cloze', revealed: false });
+  const backHtml = renderMarkdown(backVal, { cloze: false, revealed: true });
+  previewEl.innerHTML = frontHtml
+    ? `${frontHtml}${backHtml ? `<hr class="card-divider"/>${backHtml}` : ''}`
+    : `<span class="field-hint">${escapeHtml(t(lang, 'livePreviewLabel'))}</span>`;
+
+  renderImageThumb('front', state.cardModalFrontImage);
+  renderImageThumb('back', state.cardModalBackImage);
+}
+
+function renderImageThumb(side, dataUrl) {
+  const wrap = document.getElementById(`card-${side}-img-preview`);
+  if (!wrap) return;
+  if (!dataUrl) {
+    wrap.innerHTML = '';
+    return;
+  }
+  wrap.innerHTML = `
+    <img class="image-thumb" src="${escapeHtml(dataUrl)}" alt="${side} attachment" />
+    <button type="button" class="btn btn-ghost btn-sm" data-remove-img="${side}">${escapeHtml(t(state.lang, 'removeImageBtn'))}</button>
+  `;
+}
+
+function updateBulkPreviewCount() {
+  const text = document.getElementById('bulk-text-input').value;
+  const { items, skipped } = parseBulkText(text);
+  document.getElementById('bulk-preview-count').textContent = t(state.lang, 'bulkPreviewCount', {
+    count: items.length,
+    skipped
+  });
+}
+
+function insertAtCursor(textarea, before, after = '', placeholder = '') {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  const selected = textarea.value.slice(start, end) || placeholder;
+  const next = textarea.value.slice(0, start) + before + selected + after + textarea.value.slice(end);
+  textarea.value = next;
+  textarea.focus();
+  const cursorStart = start + before.length;
+  const cursorEnd = cursorStart + selected.length;
+  textarea.setSelectionRange(cursorStart, cursorEnd);
+  syncCardModalUI();
+}
+
+function setupDialogs() {
+  // Light-dismiss fallback for browsers without <dialog closedby="any">
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
+      const outside = (e) => {
+        const r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e)) dialog.close();
+      });
+    }
+  }
+
+  for (const dialog of document.querySelectorAll('dialog')) {
+    dialog.addEventListener('close', () => {
+      dialog.returnValue = '';
+    });
+  }
+
+  // Deck Dialog
+  const deckDialog = document.getElementById('deck-dialog');
+  document.getElementById('deck-color-swatches').onclick = (e) => {
+    const sw = e.target.closest('[data-color]');
+    if (!sw) return;
+    state.selectedDeckColor = sw.dataset.color;
+    document.querySelectorAll('#deck-color-swatches .color-swatch').forEach((el) => {
+      el.classList.toggle('is-selected', el.dataset.color === state.selectedDeckColor);
+    });
+  };
+
+  document.getElementById('deck-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = document.getElementById('deck-name-input').value.trim();
+    if (!name) return;
+    const description = document.getElementById('deck-desc-input').value.trim();
+
+    await saveDeck({
+      id: state.editingDeckId,
+      name,
+      description,
+      color: state.selectedDeckColor
+    });
+    await refreshData();
+    deckDialog.close();
+    showToast(t(state.lang, 'toastSaved'));
+    renderApp();
+  };
+
+  // Card Dialog
+  const cardDialog = document.getElementById('card-dialog');
+  const frontInput = document.getElementById('card-front-input');
+  const backInput = document.getElementById('card-back-input');
+  const typeSelect = document.getElementById('card-type-select');
+  const imagePicker = document.getElementById('card-image-picker');
+
+  frontInput.oninput = syncCardModalUI;
+  backInput.oninput = syncCardModalUI;
+  typeSelect.onchange = syncCardModalUI;
+
+  // Markdown mini toolbar
+  document.getElementById('card-md-toolbar').onclick = (e) => {
+    const btn = e.target.closest('[data-md-tool]');
+    if (!btn) return;
+    const tool = btn.dataset.mdTool;
+    if (tool === 'bold') insertAtCursor(frontInput, '**', '**', 'ტექსტი');
+    else if (tool === 'code') insertAtCursor(frontInput, '`', '`', 'code');
+    else if (tool === 'cloze') {
+      typeSelect.value = 'cloze';
+      insertAtCursor(frontInput, '{{', '}}', 'პასუხი');
+    } else if (tool === 'image') {
+      state.activeImageTarget = 'front';
+      imagePicker.click();
+    }
+  };
+
+  document.querySelectorAll('[data-pick-img]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeImageTarget = btn.dataset.pickImg;
+      imagePicker.click();
+    };
+  });
+
+  imagePicker.onchange = async (e) => {
+    const file = e.target.files?.[0];
+    imagePicker.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImage(file);
+      if (state.activeImageTarget === 'back') state.cardModalBackImage = compressed;
+      else state.cardModalFrontImage = compressed;
+      syncCardModalUI();
+      showToast(t(state.lang, 'toastImageAdded'));
+    } catch {
+      showToast(t(state.lang, 'toastImageError'));
+    }
+  };
+
+  // Paste image directly into front/back fields
+  for (const [el, side] of [
+    [frontInput, 'front'],
+    [backInput, 'back']
+  ]) {
+    el.addEventListener('paste', async (e) => {
+      const items = e.clipboardData?.items || [];
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          e.preventDefault();
+          const file = item.getAsFile();
+          if (!file) return;
+          try {
+            const compressed = await compressImage(file);
+            if (side === 'back') state.cardModalBackImage = compressed;
+            else state.cardModalFrontImage = compressed;
+            syncCardModalUI();
+            showToast(t(state.lang, 'toastImageAdded'));
+          } catch {
+            showToast(t(state.lang, 'toastImageError'));
+          }
+          break;
+        }
+      }
+    });
+  }
+
+  cardDialog.addEventListener('click', (e) => {
+    const rm = e.target.closest('[data-remove-img]');
+    if (!rm) return;
+    if (rm.dataset.removeImg === 'back') state.cardModalBackImage = null;
+    else state.cardModalFrontImage = null;
+    syncCardModalUI();
+  });
+
+  document.getElementById('card-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const deckId = document.getElementById('card-deck-select').value;
+    const type = typeSelect.value;
+    const front = frontInput.value.trim();
+    const back = backInput.value.trim();
+    if (!deckId || !front) return;
+
+    const tags = document
+      .getElementById('card-tags-input')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const saved = await saveCard({
+      id: state.editingCardId,
+      deckId,
+      type,
+      front,
+      back,
+      frontImage: state.cardModalFrontImage,
+      backImage: state.cardModalBackImage,
+      tags
+    });
+
+    // If edited during active study session, reflect immediately in queue
+    if (state.studySession) {
+      state.studySession.queue = state.studySession.queue.map((c) => (c.id === saved.id ? saved : c));
+    }
+
+    await refreshData();
+    cardDialog.close();
+    showToast(t(state.lang, 'toastSaved'));
+    renderApp();
+  };
+
+  // Bulk Import Dialog
+  const bulkDialog = document.getElementById('bulk-dialog');
+  document.getElementById('bulk-text-input').oninput = updateBulkPreviewCount;
+  document.getElementById('bulk-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const deckId = document.getElementById('bulk-deck-select').value;
+    const rawText = document.getElementById('bulk-text-input').value;
+    const sharedTags = document
+      .getElementById('bulk-tags-input')
+      .value.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const { items } = parseBulkText(rawText);
+    if (!deckId || items.length === 0) return;
+
+    await saveBulkCards(deckId, items, sharedTags);
+    await refreshData();
+    bulkDialog.close();
+    showToast(t(state.lang, 'toastImported', { decks: 0, cards: items.length }));
+    renderApp();
+  };
+}
+
+function setupGlobalChromeAndShortcuts() {
+  // Navigation
+  document.querySelectorAll('[data-nav]').forEach((btn) => {
+    btn.addEventListener('click', () => actions.navigate(btn.dataset.nav));
+  });
+
+  // Theme segmented buttons
+  document.querySelectorAll('[data-theme-opt]').forEach((btn) => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.themeOpt));
+  });
+
+  // Mobile theme cycle
+  document.getElementById('mobile-theme-btn')?.addEventListener('click', () => {
+    const order = ['system', 'light', 'dark'];
+    const next = order[(order.indexOf(state.theme) + 1) % order.length];
+    applyTheme(next);
+  });
+
+  // Language toggles
+  document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => setLang(state.lang === 'ka' ? 'en' : 'ka'));
+  });
+
+  // Cross-tab theme synchronization
+  window.addEventListener('storage', (e) => {
+    if (e.key === THEME_KEY) {
+      applyTheme(loadStoredTheme());
+    } else if (e.key === LANG_KEY) {
+      state.lang = loadStoredLang();
+      document.documentElement.lang = state.lang;
+      renderApp();
+    }
+  });
+
+  // Study keyboard shortcuts
+  document.addEventListener('keydown', async (e) => {
+    if (state.view !== 'study' || !state.studySession) return;
+    if (document.querySelector('dialog[open]')) return;
+    const tag = document.activeElement?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    const session = state.studySession;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      await actions.undoLastReview();
+      return;
+    }
+
+    if (session.queue.length === 0) return;
+
+    if (e.key === 'e' || e.key === 'E') {
+      e.preventDefault();
+      actions.openCardModal(session.queue[0].id);
+      return;
+    }
+
+    if (e.code === 'Space' && !session.revealed) {
+      e.preventDefault();
+      actions.revealCurrentCard();
+      return;
+    }
+
+    if (session.revealed && ['1', '2', '3', '4'].includes(e.key)) {
+      e.preventDefault();
+      if (session.mode === 'practice') {
+        actions.advancePracticeCard(e.key === '1');
+      } else {
+        await actions.rateCurrentCard(Number(e.key));
+      }
+    }
+  });
+}
+
+async function init() {
+  document.documentElement.lang = state.lang;
+  applyTheme(state.theme);
+  setupDialogs();
+  setupGlobalChromeAndShortcuts();
+
+  await refreshData();
+  renderApp();
+
+  // Request persistent storage & register Service Worker in background
+  requestPersistentStorage().then((persisted) => {
+    state.storagePersisted = persisted;
+  });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+init();
