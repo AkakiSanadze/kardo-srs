@@ -23,6 +23,13 @@ import {
   getLastBackupAt
 } from './db.js';
 import { t } from './i18n.js';
+import {
+  getSyncToken,
+  setSyncToken,
+  getLastSyncAt,
+  syncWithCloud,
+  scheduleCloudSync
+} from './sync.js';
 import { escapeHtml, renderMarkdown } from './markdown.js';
 import { parseBulkText, compressImage } from './importer.js';
 import { renderDecksView } from './views/decksView.js';
@@ -43,6 +50,8 @@ const state = {
   reviewLogs: [],
   storagePersisted: false,
   lastBackupAt: getLastBackupAt(),
+  syncToken: getSyncToken(),
+  lastSyncAt: getLastSyncAt(),
   studySession: null,
   cardFilters: {
     query: '',
@@ -137,6 +146,29 @@ async function refreshData() {
   state.reviewLogs = reviewLogs;
   state.storagePersisted = persisted;
   state.lastBackupAt = getLastBackupAt();
+  state.syncToken = getSyncToken();
+  state.lastSyncAt = getLastSyncAt();
+}
+
+function queueCloudSync() {
+  scheduleCloudSync(async () => {
+    await refreshData();
+    if (state.view !== 'study') {
+      renderApp();
+    }
+  });
+}
+
+async function runCloudSync({ notify = false } = {}) {
+  const res = await syncWithCloud();
+  if (res.ok) {
+    await refreshData();
+    renderApp();
+    if (notify) showToast(t(state.lang, 'toastSynced'));
+  } else if (notify && !res.skipped) {
+    showToast(t(state.lang, res.error === 'UNAUTHORIZED' ? 'toastSyncUnauthorized' : 'toastSyncError'));
+  }
+  return res;
 }
 
 function updateChromeLabels() {
@@ -207,6 +239,7 @@ const actions = {
     await refreshData();
     showToast(t(state.lang, 'toastSampleLoaded'));
     renderApp();
+    queueCloudSync();
   },
 
   startStudy(deckId = null, mode = 'due') {
@@ -237,6 +270,7 @@ const actions = {
 
     await refreshData();
     renderApp();
+    queueCloudSync();
   },
 
   async undoLastReview() {
@@ -259,6 +293,7 @@ const actions = {
     await refreshData();
     showToast(t(state.lang, 'toastUndo'));
     renderApp();
+    queueCloudSync();
   },
 
   advancePracticeCard(requeue) {
@@ -316,6 +351,7 @@ const actions = {
     await refreshData();
     showToast(t(state.lang, 'toastDeleted'));
     renderApp();
+    queueCloudSync();
   },
 
   async exportDeck(deckId) {
@@ -370,6 +406,7 @@ const actions = {
     await refreshData();
     showToast(t(state.lang, 'toastDeleted'));
     renderApp();
+    queueCloudSync();
   },
 
   openBulkModal() {
@@ -414,9 +451,28 @@ const actions = {
         })
       );
       renderApp();
+      queueCloudSync();
     } catch {
       showToast(t(state.lang, 'toastImportError'));
     }
+  },
+
+  async connectAndSync(token) {
+    setSyncToken(token);
+    state.syncToken = getSyncToken();
+    const res = await runCloudSync({ notify: true });
+    if (!res.ok && res.error === 'UNAUTHORIZED') {
+      setSyncToken('');
+      state.syncToken = '';
+      renderApp();
+    }
+  },
+
+  disconnectSync() {
+    setSyncToken('');
+    state.syncToken = '';
+    showToast(t(state.lang, 'toastSyncDisconnected'));
+    renderApp();
   },
 
   async clearAll() {
@@ -541,6 +597,7 @@ function setupDialogs() {
     deckDialog.close();
     showToast(t(state.lang, 'toastSaved'));
     renderApp();
+    queueCloudSync();
   };
 
   // Card Dialog
@@ -661,6 +718,7 @@ function setupDialogs() {
     cardDialog.close();
     showToast(t(state.lang, 'toastSaved'));
     renderApp();
+    queueCloudSync();
   };
 
   // Bulk Import Dialog
@@ -684,6 +742,7 @@ function setupDialogs() {
     bulkDialog.close();
     showToast(t(state.lang, 'toastImported', { decks: 0, cards: items.length }));
     renderApp();
+    queueCloudSync();
   };
 }
 
@@ -768,6 +827,22 @@ async function init() {
 
   await refreshData();
   renderApp();
+
+  if (state.syncToken) {
+    runCloudSync({ notify: false });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.syncToken && state.view !== 'study') {
+      runCloudSync({ notify: false });
+    }
+  });
+
+  window.addEventListener('online', () => {
+    if (state.syncToken) {
+      runCloudSync({ notify: false });
+    }
+  });
 
   // Request persistent storage & register Service Worker in background
   requestPersistentStorage().then((persisted) => {

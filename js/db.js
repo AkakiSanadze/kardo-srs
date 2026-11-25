@@ -3,11 +3,12 @@
  */
 
 import { toLocalDateKey } from './sm2.js';
-import { createBackupPayload, validateBackupPayload, planImportMerge } from './backup.js';
+import { createBackupPayload, validateBackupPayload, planImportMerge, normalizeDeletedIds } from './backup.js';
 
 const DB_NAME = 'kardo_db';
 const DB_VERSION = 1;
 const LAST_BACKUP_KEY = 'kardo_last_backup_at';
+const DELETED_IDS_KEY = 'kardo_deleted_ids';
 
 let dbPromise = null;
 
@@ -112,6 +113,31 @@ export function setLastBackupAt(iso = new Date().toISOString()) {
   }
 }
 
+export function getDeletedIds() {
+  try {
+    const raw = localStorage.getItem(DELETED_IDS_KEY);
+    return raw ? normalizeDeletedIds(JSON.parse(raw)) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveDeletedIds(map) {
+  try {
+    localStorage.setItem(DELETED_IDS_KEY, JSON.stringify(normalizeDeletedIds(map)));
+  } catch {
+    // ignore
+  }
+}
+
+function recordTombstones(ids, iso = new Date().toISOString()) {
+  const current = getDeletedIds();
+  for (const id of ids) {
+    if (id) current[String(id)] = iso;
+  }
+  saveDeletedIds(current);
+}
+
 // --- Read All ---
 
 export async function getAllDecks() {
@@ -183,14 +209,17 @@ export async function deleteDeckCascade(deckId) {
     cardStore.delete(c.id);
   }
 
+  const deletedLogIds = [];
   const allLogs = await reqToPromise(logStore.getAll());
   for (const log of allLogs) {
     if (log.deckId === deckId || cardIds.has(log.cardId)) {
       logStore.delete(log.id);
+      deletedLogIds.push(log.id);
     }
   }
 
   await txDone(tx);
+  recordTombstones([deckId, ...cardIds, ...deletedLogIds]);
 }
 
 // --- Cards CRUD ---
@@ -300,10 +329,13 @@ export async function deleteCardCascade(cardId) {
   const tx = db.transaction(['cards', 'reviewLogs'], 'readwrite');
   tx.objectStore('cards').delete(cardId);
   const logs = await reqToPromise(tx.objectStore('reviewLogs').index('cardId').getAll(cardId));
+  const logIds = [];
   for (const log of logs) {
     tx.objectStore('reviewLogs').delete(log.id);
+    logIds.push(log.id);
   }
   await txDone(tx);
+  recordTombstones([cardId, ...logIds]);
 }
 
 // --- Review Logs & Undo ---
@@ -338,6 +370,9 @@ export async function undoReview(previousCard, logId) {
     tx.objectStore('reviewLogs').delete(logId);
   }
   await txDone(tx);
+  if (logId) {
+    recordTombstones([logId]);
+  }
 }
 
 // --- Export / Import / Clear ---
@@ -406,6 +441,38 @@ export async function clearAllData() {
   tx.objectStore('cards').clear();
   tx.objectStore('reviewLogs').clear();
   await txDone(tx);
+  saveDeletedIds({});
+}
+
+export async function getLocalSyncSnapshot() {
+  const [decks, cards, reviewLogs] = await Promise.all([
+    getAllDecks(),
+    getAllCards(),
+    getAllReviewLogs()
+  ]);
+  return createBackupPayload(
+    { decks, cards, reviewLogs, deletedIds: getDeletedIds() },
+    { scope: 'all' }
+  );
+}
+
+export async function applySyncedState(merged) {
+  const db = await openDB();
+  const tx = db.transaction(['decks', 'cards', 'reviewLogs'], 'readwrite');
+  const deckStore = tx.objectStore('decks');
+  const cardStore = tx.objectStore('cards');
+  const logStore = tx.objectStore('reviewLogs');
+
+  deckStore.clear();
+  cardStore.clear();
+  logStore.clear();
+
+  for (const d of merged.decks || []) deckStore.put(d);
+  for (const c of merged.cards || []) cardStore.put(c);
+  for (const l of merged.reviewLogs || []) logStore.put(l);
+
+  await txDone(tx);
+  saveDeletedIds(merged.deletedIds || {});
 }
 
 export async function loadSampleDeckData(lang = 'ka') {

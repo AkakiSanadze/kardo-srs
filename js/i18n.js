@@ -147,6 +147,24 @@ export const TRANSLATIONS = {
     confirmClearAll: 'ყურადღება! ეს წაშლის ყველა დასტას, ბარათს და სტატისტიკას ამ მოწყობილობაზე. გააგრძელო?',
     confirmReplaceImport: 'სრული ჩანაცვლება წაშლის მიმდინარე მონაცემებს და ჩაანაცვლებს ფაილით. გააგრძელო?',
 
+    // Cloud Sync (Hermes / Telegram / Multi-device)
+    syncTitle: 'ღრუბლოვანი სინქრონიზაცია (Telegram / მოწყობილობები)',
+    syncDesc: 'დააკავშირე შენი პერსონალური Sync Token, რომ Telegram-ზე ჰერმესის დამატებული ბარათები და მობილურის პროგრესი ავტომატურად სინქრონიზდეს.',
+    syncTokenLabel: 'Sync Token',
+    syncTokenPlaceholder: 'ჩასვი შენი პერსონალური Sync Token...',
+    syncStatusLabel: 'სტატუსი:',
+    syncConnected: 'დაკავშირებულია',
+    syncDisconnected: 'გათიშულია (მხოლოდ ლოკალური)',
+    syncLastLabel: 'ბოლო სინქრონიზაცია:',
+    syncNever: 'ჯერ არ შესრულებულა',
+    syncConnectBtn: 'დაკავშირება და სინქრონიზაცია',
+    syncNowBtn: 'სინქრონიზაცია ახლა',
+    syncDisconnectBtn: 'გათიშვა',
+    toastSynced: 'სინქრონიზაცია წარმატებით დასრულდა',
+    toastSyncUnauthorized: 'Sync Token არასწორია',
+    toastSyncError: 'სინქრონიზაცია ვერ მოხერხდა (ოფლაინ რეჟიმი)',
+    toastSyncDisconnected: 'ღრუბლოვანი სინქრონიზაცია გაითიშა',
+
     // Toasts & Misc
     copiedCode: 'კოდი დაკოპირდა',
     toastSaved: 'შენახულია',
@@ -308,6 +326,24 @@ export const TRANSLATIONS = {
     clearAllBtn: 'Delete All Data',
     confirmClearAll: 'Warning! This permanently deletes all decks, cards, and logs on this device. Continue?',
     confirmReplaceImport: 'Replace All will overwrite your current data with the imported file. Continue?',
+
+    // Cloud Sync (Hermes / Telegram / Multi-device)
+    syncTitle: 'Cloud Sync (Telegram / Devices)',
+    syncDesc: 'Enter your personal Sync Token to automatically sync cards added via Hermes on Telegram across desktop and mobile.',
+    syncTokenLabel: 'Sync Token',
+    syncTokenPlaceholder: 'Paste your personal Sync Token...',
+    syncStatusLabel: 'Status:',
+    syncConnected: 'Connected',
+    syncDisconnected: 'Disconnected (Local only)',
+    syncLastLabel: 'Last sync:',
+    syncNever: 'Never',
+    syncConnectBtn: 'Connect & Sync',
+    syncNowBtn: 'Sync Now',
+    syncDisconnectBtn: 'Disconnect',
+    toastSynced: 'Synced with cloud',
+    toastSyncUnauthorized: 'Invalid Sync Token',
+    toastSyncError: 'Sync failed (offline or server unreachable)',
+    toastSyncDisconnected: 'Cloud sync disconnected',
 
     // Toasts & Misc
     copiedCode: 'Code copied',

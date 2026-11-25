@@ -7,7 +7,7 @@ import { escapeHtml } from '../markdown.js';
 import { computeStats } from '../stats.js';
 
 export function renderStatsView(container, ctx) {
-  const { cards, reviewLogs, lang, lastBackupAt, storagePersisted, actions } = ctx;
+  const { cards, reviewLogs, lang, lastBackupAt, storagePersisted, syncToken, lastSyncAt, actions } = ctx;
   const stats = computeStats(cards, reviewLogs, new Date());
 
   const totalM = stats.maturity.new + stats.maturity.learning + stats.maturity.mastered;
@@ -25,6 +25,15 @@ export function renderStatsView(container, ctx) {
         timeStyle: 'short'
       })
     : t(lang, 'lastBackupNever');
+
+  const syncDisplay = lastSyncAt
+    ? new Date(lastSyncAt).toLocaleString(lang === 'ka' ? 'ka-GE' : 'en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      })
+    : t(lang, 'syncNever');
+
+  const syncConnected = Boolean(syncToken);
 
   container.innerHTML = `
     <header class="page-header">
@@ -91,6 +100,38 @@ export function renderStatsView(container, ctx) {
     </section>
 
     <section class="section-card">
+      <h2 class="section-title">${escapeHtml(t(lang, 'syncTitle'))}</h2>
+      <p class="field-hint" style="font-size:0.88rem;">${escapeHtml(t(lang, 'syncDesc'))}</p>
+      <div class="backup-meta">
+        <span>${escapeHtml(t(lang, 'syncStatusLabel'))} <strong>${escapeHtml(
+          t(lang, syncConnected ? 'syncConnected' : 'syncDisconnected')
+        )}</strong></span>
+        <span>${escapeHtml(t(lang, 'syncLastLabel'))} <strong>${escapeHtml(syncDisplay)}</strong></span>
+      </div>
+      <form id="cloud-sync-form" style="display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;">
+        <label class="field" style="flex:1; min-width:220px;">
+          <span class="field-label">${escapeHtml(t(lang, 'syncTokenLabel'))}</span>
+          <input
+            id="sync-token-input"
+            type="password"
+            class="input"
+            autocomplete="off"
+            value="${escapeHtml(syncToken || '')}"
+            placeholder="${escapeHtml(t(lang, 'syncTokenPlaceholder'))}"
+          />
+        </label>
+        <button type="submit" class="btn btn-primary">${escapeHtml(
+          t(lang, syncConnected ? 'syncNowBtn' : 'syncConnectBtn')
+        )}</button>
+        ${
+          syncConnected
+            ? `<button type="button" class="btn btn-secondary" data-sync-action="disconnect">${escapeHtml(t(lang, 'syncDisconnectBtn'))}</button>`
+            : ''
+        }
+      </form>
+    </section>
+
+    <section class="section-card">
       <h2 class="section-title">${escapeHtml(t(lang, 'backupTitle'))}</h2>
       <p class="field-hint" style="font-size:0.88rem;">${escapeHtml(t(lang, 'backupDesc'))}</p>
       <div class="backup-meta">
@@ -120,7 +161,20 @@ export function renderStatsView(container, ctx) {
     await actions.importBackup(text, pendingMode);
   };
 
+  container.querySelector('#cloud-sync-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const tokenVal = container.querySelector('#sync-token-input').value.trim();
+    if (!tokenVal) return;
+    await actions.connectAndSync(tokenVal);
+  };
+
   container.onclick = async (e) => {
+    const syncBtn = e.target.closest('[data-sync-action]');
+    if (syncBtn?.dataset.syncAction === 'disconnect') {
+      actions.disconnectSync();
+      return;
+    }
+
     const btn = e.target.closest('[data-backup]');
     if (!btn) return;
     const act = btn.dataset.backup;

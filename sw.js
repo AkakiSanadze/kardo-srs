@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kardo-srs-v1';
+const CACHE_NAME = 'kardo-srs-v2';
 
 const PRECACHE_ASSETS = [
   './',
@@ -14,6 +14,7 @@ const PRECACHE_ASSETS = [
   './js/i18n.js',
   './js/backup.js',
   './js/db.js',
+  './js/sync.js',
   './js/app.js',
   './js/views/decksView.js',
   './js/views/studyView.js',
@@ -46,6 +47,7 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   event.respondWith(
     fetch(event.request)

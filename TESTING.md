@@ -13,6 +13,7 @@
 | `tests/importer.test.js` | `js/importer.js` | Parsing `Front :: Back`, `Front | Back`, `Front\tBack` (TSV), standalone Cloze lines, Cloze with hint `{{ans::hint}}` + note `:: note`, skipping empty/comment/malformed lines. |
 | `tests/stats.test.js` | `js/stats.js` | Current streak (studied today, studied yesterday, broken streak); best streak across gaps; 30-day Retention % calculation; New/Learning/Mastered maturity breakdown; 112-day (16-week) Heatmap generation & activity levels. |
 | `tests/db-backup.test.js` | `js/backup.js` | `createBackupPayload` for full & single-deck scope; `validateBackupPayload` rejecting corrupted JSON, arrays, wrong app IDs, or orphan cards; `planImportMerge` in `merge` (no duplicates, newer `updatedAt` wins) and `replace` modes. |
+| `tests/sync.test.js` | `js/backup.js`, `api/sync.js` | Two-way `planSyncMerge` across concurrent Telegram/Web edits, `deletedIds` tombstone enforcement (deleted cards/decks/undone logs do not resurrect), and constant-time `verifyBearerToken`. |
 | `tests/i18n.test.js` | `js/i18n.js` | 100% key parity between `ka` and `en` dictionaries; placeholder interpolation (`t(lang, key, params)`). |
 | *(Study session)* | `js/views/studyView.js` | `applyRatingToSession` removes non-Again cards, re-queues `Again` cards to tail, and preserves `previousCard` snapshot for Undo. |
 
@@ -30,4 +31,6 @@
 | 6 | **Progress & Heatmap** | Completing SM-2 reviews updates Current/Best Streak, Reviewed Today, Retention %, Maturity bar, and today's Heatmap cell immediately. |
 | 7 | **JSON Backup & Storage Safety** | Export full backup updates `Last backup` timestamp; `Replace` restores wiped DB; `Merge` combines without duplicating IDs; invalid JSON shows error toast; `Persistent` storage status displayed. |
 | 8 | **Theme, Language & Responsive** | `System` / `Light` / `Dark` switch persists across reload & tabs; sidebar theme segmented control stays strictly inside the `248px` sidebar in both `KA` and `EN`; `KA` ↔ `EN` switches all labels/placeholders immediately; Desktop sidebar vs Mobile bottom bar (`390px`) with zero horizontal overflow. |
-| 9 | **PWA & Offline** | Valid `manifest.json` + PNG icons (`180`, `192`, `512`); Service Worker registers cleanly; 0 console errors; app loads & studies offline. |
+| 9 | **PWA & Offline** | Valid `manifest.json` + PNG icons (`180`, `192`, `512`); Service Worker registers cleanly (bypassing `/api/*` cache); 0 console errors; app loads & studies offline. |
+| 10 | **Cloud Sync & Tombstones** | Entering `Sync Token` in Progress view connects & merges with `/api/sync`; invalid token shows error toast without overwriting local DB; edits/deletes/reviews sync automatically across devices; deleted items remain deleted after merge. |
+| 11 | **Hermes CLI & Telegram** | `kardo_cli.py` supports `decks`, `create-deck`, `add-card`, `add-bulk`, `edit-card`, `delete-card`, `next-due`, `rate`, `stats`, and `reminder` (UTF-8 Georgian safe) synced with live `/api/sync`. |

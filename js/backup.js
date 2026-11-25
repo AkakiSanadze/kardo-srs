@@ -1,6 +1,7 @@
 /**
- * Pure JSON backup validation, export payload builders, and merge/replace planners.
- * Shared between IndexedDB storage (db.js) and unit tests (tests/db-backup.test.js).
+ * Pure JSON backup & cloud sync validation, payload builders, tombstone handling,
+ * and deterministic merge/replace planners.
+ * Shared between IndexedDB storage (db.js), Vercel Serverless (/api/sync.js), and unit tests.
  */
 
 import { toLocalDateKey } from './sm2.js';
@@ -9,8 +10,24 @@ export const BACKUP_FORMAT = 'kardo-srs-backup';
 export const BACKUP_VERSION = 1;
 
 /**
- * Builds a complete backup JSON payload.
- * @param {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object> }} data
+ * Normalizes a tombstone map `{ [id]: isoString }`.
+ * @param {unknown} raw
+ * @returns {Record<string, string>}
+ */
+export function normalizeDeletedIds(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, ts] of Object.entries(raw)) {
+    if (id && typeof ts === 'string' && ts.length >= 10) {
+      out[String(id)] = ts;
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds a complete backup / sync JSON payload.
+ * @param {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object>, deletedIds?: Record<string, string> }} data
  * @param {{ scope?: 'all'|'deck', deckName?: string }} [meta]
  * @returns {object}
  */
@@ -23,15 +40,16 @@ export function createBackupPayload(data, meta = {}) {
     ...(meta.deckName ? { deckName: meta.deckName } : {}),
     decks: Array.isArray(data?.decks) ? data.decks : [],
     cards: Array.isArray(data?.cards) ? data.cards : [],
-    reviewLogs: Array.isArray(data?.reviewLogs) ? data.reviewLogs : []
+    reviewLogs: Array.isArray(data?.reviewLogs) ? data.reviewLogs : [],
+    deletedIds: normalizeDeletedIds(data?.deletedIds)
   };
 }
 
 /**
- * Validates and normalizes an imported JSON backup object.
+ * Validates and normalizes an imported or synced JSON payload.
  * Throws a descriptive Error if invalid.
  * @param {unknown} raw
- * @returns {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object> }}
+ * @returns {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object>, deletedIds: Record<string, string> }}
  */
 export function validateBackupPayload(raw) {
   let parsed = raw;
@@ -104,16 +122,13 @@ export function validateBackupPayload(raw) {
         }))
     : [];
 
-  return { decks, cards, reviewLogs };
+  const deletedIds = normalizeDeletedIds(parsed.deletedIds);
+
+  return { decks, cards, reviewLogs, deletedIds };
 }
 
 /**
  * Computes the resulting collections after importing a validated payload in `merge` or `replace` mode.
- * Pure helper for deterministic testing and IndexedDB execution.
- * @param {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object> }} existing
- * @param {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object> }} incoming
- * @param {'merge'|'replace'} [mode]
- * @returns {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object>, stats: { decksAdded: number, cardsAdded: number, cardsUpdated: number, logsAdded: number } }}
  */
 export function planImportMerge(existing, incoming, mode = 'merge') {
   if (mode === 'replace') {
@@ -121,6 +136,7 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
       decks: [...incoming.decks],
       cards: [...incoming.cards],
       reviewLogs: [...incoming.reviewLogs],
+      deletedIds: normalizeDeletedIds(incoming.deletedIds),
       stats: {
         decksAdded: incoming.decks.length,
         cardsAdded: incoming.cards.length,
@@ -174,6 +190,84 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
     decks: Array.from(deckMap.values()),
     cards: Array.from(cardMap.values()),
     reviewLogs: Array.from(logMap.values()),
+    deletedIds: {
+      ...normalizeDeletedIds(existing.deletedIds),
+      ...normalizeDeletedIds(incoming.deletedIds)
+    },
     stats: { decksAdded, cardsAdded, cardsUpdated, logsAdded }
   };
+}
+
+/**
+ * Performs a two-way conflict-free merge using `updatedAt` timestamps and `deletedIds` tombstones.
+ * Used identically on the server (/api/sync) and client (js/sync.js).
+ * @param {object} baseState
+ * @param {object} incomingState
+ * @returns {{ decks: Array<object>, cards: Array<object>, reviewLogs: Array<object>, deletedIds: Record<string, string> }}
+ */
+export function planSyncMerge(baseState, incomingState) {
+  const baseDeleted = normalizeDeletedIds(baseState?.deletedIds);
+  const incDeleted = normalizeDeletedIds(incomingState?.deletedIds);
+  const deletedIds = { ...baseDeleted };
+
+  for (const [id, ts] of Object.entries(incDeleted)) {
+    if (!deletedIds[id] || ts > deletedIds[id]) {
+      deletedIds[id] = ts;
+    }
+  }
+
+  const deckMap = new Map();
+  for (const d of [...(baseState?.decks || []), ...(incomingState?.decks || [])]) {
+    if (!d?.id) continue;
+    const prev = deckMap.get(d.id);
+    if (!prev || (d.updatedAt || '') > (prev.updatedAt || '')) {
+      deckMap.set(d.id, d);
+    }
+  }
+
+  const decks = Array.from(deckMap.values())
+    .filter((d) => {
+      const delTs = deletedIds[d.id];
+      return !delTs || (d.updatedAt || '') > delTs;
+    })
+    .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+
+  const survivingDeckIds = new Set(decks.map((d) => d.id));
+
+  const cardMap = new Map();
+  for (const c of [...(baseState?.cards || []), ...(incomingState?.cards || [])]) {
+    if (!c?.id) continue;
+    const prev = cardMap.get(c.id);
+    if (!prev || (c.updatedAt || '') > (prev.updatedAt || '')) {
+      cardMap.set(c.id, c);
+    }
+  }
+
+  const cards = Array.from(cardMap.values())
+    .filter((c) => {
+      if (!survivingDeckIds.has(c.deckId)) return false;
+      const delTs = deletedIds[c.id];
+      return !delTs || (c.updatedAt || '') > delTs;
+    })
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const survivingCardIds = new Set(cards.map((c) => c.id));
+
+  const logMap = new Map();
+  for (const l of [...(baseState?.reviewLogs || []), ...(incomingState?.reviewLogs || [])]) {
+    if (!l?.id) continue;
+    if (!logMap.has(l.id)) {
+      logMap.set(l.id, l);
+    }
+  }
+
+  const reviewLogs = Array.from(logMap.values()).filter((l) => {
+    if (deletedIds[l.id]) return false;
+    if (!survivingCardIds.has(l.cardId)) return false;
+    const cardDelTs = deletedIds[l.cardId];
+    if (cardDelTs && cardDelTs >= (l.reviewedAt || '')) return false;
+    return true;
+  });
+
+  return { decks, cards, reviewLogs, deletedIds };
 }
