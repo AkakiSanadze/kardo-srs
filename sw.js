@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kardo-srs-v6';
+const CACHE_NAME = 'kardo-srs-v7';
 
 const PRECACHE_ASSETS = [
   './',
@@ -21,6 +21,7 @@ const PRECACHE_ASSETS = [
   './js/views/studyView.js',
   './js/views/cardsView.js',
   './js/views/statsView.js',
+  './js/views/guideView.js',
   './icons/icon.svg',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',

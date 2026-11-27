@@ -45,6 +45,7 @@ import {
 } from './views/studyView.js';
 import { renderCardsView } from './views/cardsView.js';
 import { renderStatsView } from './views/statsView.js';
+import { renderGuideView } from './views/guideView.js';
 
 const THEME_KEY = 'kardo_theme';
 const LANG_KEY = 'kardo_lang';
@@ -235,6 +236,8 @@ function renderApp() {
     renderCardsView(main, ctx);
   } else if (state.view === 'stats') {
     renderStatsView(main, ctx);
+  } else if (state.view === 'guide') {
+    renderGuideView(main, ctx);
   } else {
     state.view = 'decks';
     renderDecksView(main, ctx);
