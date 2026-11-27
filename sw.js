@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kardo-srs-v5';
+const CACHE_NAME = 'kardo-srs-v6';
 
 const PRECACHE_ASSETS = [
   './',
@@ -8,6 +8,7 @@ const PRECACHE_ASSETS = [
   './css/base.css',
   './css/app.css',
   './js/sm2.js',
+  './js/quiz.js',
   './js/markdown.js',
   './js/importer.js',
   './js/stats.js',

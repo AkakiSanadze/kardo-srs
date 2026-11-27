@@ -32,13 +32,16 @@ import {
   scheduleCloudSync
 } from './sync.js';
 import { escapeHtml, renderMarkdown, hasClozeSyntax } from './markdown.js';
+import { formatInterval } from './sm2.js';
+import { extractQuizTarget, evaluateTypedAnswer } from './quiz.js';
 import { parseBulkText, compressImage } from './importer.js';
 import { renderDecksView } from './views/decksView.js';
 import {
   renderStudyView,
   createStudySession,
-  applyRatingToSession,
-  applyPracticeStepToSession
+  prepareNextStudyCard,
+  completeTeachStep,
+  applyQuizOutcomeToSession
 } from './views/studyView.js';
 import { renderCardsView } from './views/cardsView.js';
 import { renderStatsView } from './views/statsView.js';
@@ -269,28 +272,139 @@ const actions = {
   },
 
   revealCurrentCard() {
-    if (!state.studySession || state.studySession.queue.length === 0) return;
-    state.studySession.revealed = true;
+    const cur = state.studySession?.current;
+    if (!cur || cur.phase !== 'quiz') return;
+    cur.revealed = true;
     renderApp();
   },
 
-  async rateCurrentCard(rating) {
+  completeTeachCard() {
     const session = state.studySession;
-    if (ratingInFlight || !session || session.queue.length === 0 || !session.revealed) return;
+    if (!session || !completeTeachStep(session, state.cards)) return;
+    renderApp();
+  },
+
+  setStudyQuizFormat(format) {
+    const session = state.studySession;
+    const cur = session?.current;
+    if (!cur || cur.phase !== 'quiz') return;
+    if (format === 'choice' && cur.options.length < 2) return;
+    if (format === 'type' && !cur.canType) return;
+
+    session.preferredFormat = format === 'choice' ? 'auto' : format;
+    cur.quizFormat = format;
+    cur.revealed = false;
+    cur.startedAt = Date.now();
+    renderApp();
+  },
+
+  async commitQuizOutcome(outcomeArgs, { advanceImmediately = false } = {}) {
+    const session = state.studySession;
+    if (ratingInFlight || !session?.current || session.current.phase !== 'quiz') return;
     ratingInFlight = true;
 
     try {
       const now = new Date();
-      const { previousCard, updatedCard, wasRequeued } = applyRatingToSession(session, rating, now);
-      const { log } = await recordReview(updatedCard, rating, now);
-      session.undoStack.push({ previousCard, logId: log.id, wasRequeued, isPractice: false });
+      const transition = applyQuizOutcomeToSession(session, { ...outcomeArgs, now });
+      if (!transition) return;
 
-      await refreshData();
+      if (!transition.isPractice && transition.updatedCard) {
+        const { log } = await recordReview(transition.updatedCard, transition.rating, now);
+        session.undoStack.push({
+          previousCard: transition.previousCard,
+          logId: log.id,
+          wasRequeued: transition.wasRequeued,
+          wasFailedBefore: transition.wasFailedBefore,
+          isPractice: false
+        });
+        await refreshData();
+        session.allCardsSnapshot = state.cards;
+        queueCloudSync();
+      } else {
+        session.undoStack.push({
+          previousCard: transition.previousCard,
+          logId: null,
+          wasRequeued: transition.wasRequeued,
+          wasFailedBefore: transition.wasFailedBefore,
+          isPractice: true
+        });
+      }
+
+      if (advanceImmediately) {
+        const msg = transition.isPractice
+          ? t(state.lang, 'studyPracticeBadge')
+          : transition.wasRequeued
+            ? t(state.lang, 'quizAutoRequeued')
+            : t(state.lang, 'quizAutoScheduled', {
+                interval: formatInterval(transition.updatedCard?.interval || 0, state.lang)
+              });
+        prepareNextStudyCard(session, { allCards: state.cards });
+        showToast(msg);
+      }
+
       renderApp();
-      queueCloudSync();
     } finally {
       ratingInFlight = false;
     }
+  },
+
+  async submitQuizChoice(key) {
+    const cur = state.studySession?.current;
+    if (!cur || cur.phase !== 'quiz') return;
+    const opt = cur.options.find((o) => o.key === key);
+    if (!opt) return;
+    await actions.commitQuizOutcome({
+      isCorrect: opt.isCorrect,
+      isClose: false,
+      selectedKey: opt.key,
+      answerMode: 'choice'
+    });
+  },
+
+  async submitQuizTyped(rawInput) {
+    const cur = state.studySession?.current;
+    if (!cur || cur.phase !== 'quiz') return;
+    const trimmed = String(rawInput || '').trim();
+    if (!trimmed) return;
+    const expected = extractQuizTarget(cur.card);
+    const evalRes = evaluateTypedAnswer(trimmed, expected);
+    await actions.commitQuizOutcome({
+      isCorrect: evalRes.isCorrect,
+      isClose: evalRes.isClose,
+      typedValue: trimmed,
+      answerMode: 'type'
+    });
+  },
+
+  async skipQuizCard() {
+    const cur = state.studySession?.current;
+    if (!cur || cur.phase !== 'quiz') return;
+    await actions.commitQuizOutcome({
+      isCorrect: false,
+      isClose: false,
+      isSkipped: true,
+      answerMode: cur.quizFormat === 'type' ? 'type' : 'choice'
+    });
+  },
+
+  async submitFlipOutcome(isCorrect) {
+    const cur = state.studySession?.current;
+    if (!cur || cur.phase !== 'quiz' || !cur.revealed) return;
+    await actions.commitQuizOutcome(
+      {
+        isCorrect,
+        isClose: false,
+        answerMode: 'self'
+      },
+      { advanceImmediately: true }
+    );
+  },
+
+  advanceAfterResult() {
+    const session = state.studySession;
+    if (!session?.current || session.current.phase !== 'result') return;
+    prepareNextStudyCard(session, { allCards: state.cards });
+    renderApp();
   },
 
   async undoLastReview() {
@@ -300,35 +414,43 @@ const actions = {
 
     try {
       const entry = session.undoStack.pop();
+      if (entry.isTeach) {
+        const idx = session.queue.findIndex((c) => c.id === entry.previousCard.id);
+        if (idx !== -1) session.queue.splice(idx, 1);
+        session.taughtIds.delete(entry.previousCard.id);
+        session.queue.unshift(entry.previousCard);
+        prepareNextStudyCard(session, { allCards: state.cards });
+        showToast(t(state.lang, 'toastUndo'));
+        renderApp();
+        return;
+      }
+
       if (entry.wasRequeued) {
-        // Remove the re-queued copy from the tail
         const idx = session.queue.findLastIndex((c) => c.id === entry.previousCard.id);
         if (idx !== -1) session.queue.splice(idx, 1);
+        if (!entry.wasFailedBefore) {
+          session.failedIds.delete(entry.previousCard.id);
+        }
       } else {
         session.completedCount = Math.max(0, session.completedCount - 1);
       }
-
-      session.revealed = true;
 
       if (!entry.isPractice) {
         const restored = await undoReview(entry.previousCard, entry.logId);
         session.queue.unshift(restored);
         await refreshData();
+        session.allCardsSnapshot = state.cards;
         queueCloudSync();
       } else {
         session.queue.unshift(entry.previousCard);
       }
+
+      prepareNextStudyCard(session, { allCards: state.cards, forceQuiz: true });
       showToast(t(state.lang, 'toastUndo'));
       renderApp();
     } finally {
       ratingInFlight = false;
     }
-  },
-
-  advancePracticeCard(requeue) {
-    const session = state.studySession;
-    if (!applyPracticeStepToSession(session, requeue)) return;
-    renderApp();
   },
 
   async copyCode(text) {
@@ -439,22 +561,26 @@ const actions = {
   async deleteCard(cardId) {
     if (!window.confirm(t(state.lang, 'confirmDeleteCard'))) return;
     await deleteCardCascade(cardId);
+    await refreshData();
 
     if (state.studySession) {
-      const wasHead = state.studySession.queue[0]?.id === cardId;
-      const beforeLen = state.studySession.queue.length;
-      state.studySession.queue = state.studySession.queue.filter((c) => c.id !== cardId);
-      if (state.studySession.queue.length < beforeLen) {
-        state.studySession.initialCount = Math.max(
-          state.studySession.completedCount,
-          state.studySession.initialCount - 1
-        );
+      const session = state.studySession;
+      const wasCurrent = session.current?.card?.id === cardId;
+      const beforeLen = session.queue.length;
+      session.queue = session.queue.filter((c) => c.id !== cardId);
+      if (session.queue.length < beforeLen || wasCurrent) {
+        session.initialCount = Math.max(session.completedCount, session.initialCount - 1);
       }
-      state.studySession.undoStack = state.studySession.undoStack.filter((e) => e.previousCard.id !== cardId);
-      if (wasHead) state.studySession.revealed = false;
+      session.undoStack = session.undoStack.filter((e) => e.previousCard.id !== cardId);
+      session.taughtIds.delete(cardId);
+      session.failedIds.delete(cardId);
+      if (wasCurrent) {
+        prepareNextStudyCard(session, { allCards: state.cards });
+      } else {
+        session.allCardsSnapshot = state.cards;
+      }
     }
 
-    await refreshData();
     showToast(t(state.lang, 'toastDeleted'));
     renderApp();
     queueCloudSync();
@@ -832,18 +958,21 @@ function setupDialogs() {
         tags
       });
 
-      // If edited during active study session, reflect immediately in queue and undo stack
+      await refreshData();
+
+      // If edited during active study session, reflect immediately in queue, current card, and undo stack
       if (state.studySession) {
-        const movedOutOfScopedDeck =
-          state.studySession.deckId && saved.deckId !== state.studySession.deckId;
+        const session = state.studySession;
+        session.allCardsSnapshot = state.cards;
+        const movedOutOfScopedDeck = session.deckId && saved.deckId !== session.deckId;
 
         if (movedOutOfScopedDeck) {
-          const wasHead = state.studySession.queue[0]?.id === saved.id;
-          state.studySession.queue = state.studySession.queue.filter((c) => c.id !== saved.id);
-          state.studySession.undoStack = state.studySession.undoStack.filter(
-            (e) => e.previousCard.id !== saved.id
-          );
-          if (wasHead) state.studySession.revealed = false;
+          const wasCurrent = session.current?.card?.id === saved.id;
+          session.queue = session.queue.filter((c) => c.id !== saved.id);
+          session.undoStack = session.undoStack.filter((e) => e.previousCard.id !== saved.id);
+          if (wasCurrent) {
+            prepareNextStudyCard(session, { allCards: state.cards });
+          }
         } else {
           const patchContent = (c) =>
             c.id === saved.id
@@ -860,15 +989,20 @@ function setupDialogs() {
                 }
               : c;
 
-          state.studySession.queue = state.studySession.queue.map(patchContent);
-          state.studySession.undoStack = state.studySession.undoStack.map((entry) => ({
+          session.queue = session.queue.map(patchContent);
+          session.undoStack = session.undoStack.map((entry) => ({
             ...entry,
             previousCard: patchContent(entry.previousCard)
           }));
+          if (session.current?.card?.id === saved.id) {
+            session.current.card = patchContent(session.current.card);
+            if (session.current.phase === 'quiz') {
+              prepareNextStudyCard(session, { allCards: state.cards, forceQuiz: true });
+            }
+          }
         }
       }
 
-      await refreshData();
       showToast(t(state.lang, 'toastSaved'));
       renderApp();
       queueCloudSync();
@@ -986,6 +1120,14 @@ function setupGlobalChromeAndShortcuts() {
     if (document.querySelector('dialog[open]')) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (
+      (e.code === 'Space' || e.key === 'Enter') &&
+      document.activeElement?.closest(
+        '[data-study="back"], [data-study="undo"], [data-study="edit-card"], [data-study="delete-card"], [data-quiz-format], [data-study="dont-know"]'
+      )
+    ) {
+      return;
+    }
 
     const session = state.studySession;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -994,26 +1136,52 @@ function setupGlobalChromeAndShortcuts() {
       return;
     }
 
-    if (session.queue.length === 0) return;
+    const cur = session.current;
+    if (!cur) return;
 
     if (e.key === 'e' || e.key === 'E') {
       e.preventDefault();
-      actions.openCardModal(session.queue[0].id);
+      actions.openCardModal(cur.card.id);
       return;
     }
 
-    if (e.code === 'Space' && !session.revealed) {
-      e.preventDefault();
-      actions.revealCurrentCard();
+    if (cur.phase === 'teach') {
+      if (e.code === 'Space' || e.key === 'Enter') {
+        e.preventDefault();
+        actions.completeTeachCard();
+      }
       return;
     }
 
-    if (session.revealed && ['1', '2', '3', '4'].includes(e.key)) {
-      e.preventDefault();
-      if (session.mode === 'practice') {
-        actions.advancePracticeCard(e.key === '1');
-      } else {
-        await actions.rateCurrentCard(Number(e.key));
+    if (cur.phase === 'result') {
+      if (e.code === 'Space' || e.key === 'Enter') {
+        e.preventDefault();
+        actions.advanceAfterResult();
+      }
+      return;
+    }
+
+    if (cur.phase === 'quiz') {
+      if (cur.quizFormat === 'choice') {
+        const keyMap = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3 };
+        const idx = keyMap[e.key.toLowerCase()];
+        if (idx !== undefined && cur.options[idx]) {
+          e.preventDefault();
+          await actions.submitQuizChoice(cur.options[idx].key);
+          return;
+        }
+        if (e.code === 'Space') {
+          e.preventDefault();
+          await actions.skipQuizCard();
+        }
+      } else if (cur.quizFormat === 'flip') {
+        if (e.code === 'Space' && !cur.revealed) {
+          e.preventDefault();
+          actions.revealCurrentCard();
+        } else if (cur.revealed && (e.key === '1' || e.key === '3')) {
+          e.preventDefault();
+          await actions.submitFlipOutcome(e.key === '3');
+        }
       }
     }
   });

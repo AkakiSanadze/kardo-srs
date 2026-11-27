@@ -16,8 +16,8 @@ import {
 } from '../js/sm2.js';
 import {
   createStudySession,
-  applyRatingToSession,
-  applyPracticeStepToSession
+  completeTeachStep,
+  applyQuizOutcomeToSession
 } from '../js/views/studyView.js';
 
 test('SM-2 Good rating follows 3d -> 6d -> interval * easeFactor progression', () => {
@@ -149,41 +149,61 @@ test('createStudySession puts Review Due cards first and orders New cards chrono
   );
 });
 
-test('applyRatingToSession and applyPracticeStepToSession manage queue and undoStack', () => {
+test('createStudySession starts New cards in teach phase, quizzes them after, and auto-grades responses', () => {
   const now = new Date(2026, 10, 25, 15, 0, 0);
-  const session = {
-    queue: [
-      { id: 'c1', repetitions: 0, interval: 0, easeFactor: 2.5, lapses: 0, lastReviewedAt: null },
-      { id: 'c2', repetitions: 0, interval: 0, easeFactor: 2.5, lapses: 0, lastReviewedAt: null }
-    ],
-    initialCount: 2,
-    completedCount: 0,
-    revealed: true,
-    undoStack: []
-  };
+  const cards = [
+    {
+      id: 'c1',
+      deckId: 'd1',
+      type: 'cloze',
+      front: 'Model error is {{Loss Function}}',
+      back: 'Measures error',
+      repetitions: 0,
+      interval: 0,
+      easeFactor: 2.5,
+      lapses: 0,
+      dueDate: '2026-11-25',
+      lastReviewedAt: null,
+      createdAt: '2026-11-25T10:00:00Z'
+    },
+    {
+      id: 'c2',
+      deckId: 'd1',
+      type: 'cloze',
+      front: 'Optimization is {{Gradient Descent}}',
+      back: 'Minimizes loss',
+      repetitions: 0,
+      interval: 0,
+      easeFactor: 2.5,
+      lapses: 0,
+      dueDate: '2026-11-25',
+      lastReviewedAt: null,
+      createdAt: '2026-11-25T10:01:00Z'
+    }
+  ];
 
-  const first = applyRatingToSession(session, RATINGS.AGAIN, now);
-  assert.equal(first.wasRequeued, true);
-  assert.equal(first.previousCard.id, 'c1');
-  assert.equal(session.queue.length, 2);
-  assert.equal(session.queue[0].id, 'c2');
-  assert.equal(session.queue[1].id, 'c1');
+  const session = createStudySession(cards, { deckId: 'd1', mode: 'due', now });
+  assert.equal(session.current.card.id, 'c1');
+  assert.equal(session.current.phase, 'teach');
+  assert.equal(session.current.revealed, true);
+
+  // Completing Teach moves c1 later in queue and presents c2 in teach phase
+  completeTeachStep(session, cards);
+  assert.equal(session.taughtIds.has('c1'), true);
+  assert.equal(session.current.card.id, 'c2');
+  assert.equal(session.current.phase, 'teach');
+
+  completeTeachStep(session, cards);
+  // Now c1 returns in quiz phase with 2 MC options
+  assert.equal(session.current.card.id, 'c1');
+  assert.equal(session.current.phase, 'quiz');
+  assert.equal(session.current.options.length, 2);
+
+  // Wrong answer auto-grades as AGAIN (1) and re-queues c1
+  const wrong = applyQuizOutcomeToSession(session, { isCorrect: false, now });
+  assert.equal(wrong.rating, RATINGS.AGAIN);
+  assert.equal(wrong.wasRequeued, true);
+  assert.equal(session.current.phase, 'result');
   assert.equal(session.completedCount, 0);
-
-  const second = applyRatingToSession(session, RATINGS.GOOD, now);
-  assert.equal(second.wasRequeued, false);
-  assert.equal(session.queue.length, 1);
-  assert.equal(session.completedCount, 1);
-
-  const practiceSession = {
-    queue: [{ id: 'p1' }, { id: 'p2' }],
-    initialCount: 2,
-    completedCount: 0,
-    revealed: true,
-    undoStack: []
-  };
-  applyPracticeStepToSession(practiceSession, false);
-  assert.equal(practiceSession.completedCount, 1);
-  assert.equal(practiceSession.undoStack.length, 1);
-  assert.equal(practiceSession.undoStack[0].isPractice, true);
+  assert.equal(session.failedIds.has('c1'), true);
 });
