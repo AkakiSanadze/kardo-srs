@@ -11,6 +11,8 @@ const LAST_SYNC_KEY = 'kardo_last_sync_at';
 
 let syncTimer = null;
 let inflightSync = null;
+let pendingFollowUpCallback = null;
+let followUpRequested = false;
 
 export function getSyncToken() {
   try {
@@ -90,6 +92,12 @@ export async function syncWithCloud() {
       return { ok: false, error: 'NETWORK' };
     } finally {
       inflightSync = null;
+      if (followUpRequested) {
+        followUpRequested = false;
+        const cb = pendingFollowUpCallback;
+        pendingFollowUpCallback = null;
+        scheduleCloudSync(cb, 250);
+      }
     }
   })();
 
@@ -103,6 +111,11 @@ export async function syncWithCloud() {
  */
 export function scheduleCloudSync(onSynced, delayMs = 1500) {
   if (!isSyncEnabled()) return;
+  if (inflightSync) {
+    followUpRequested = true;
+    if (typeof onSynced === 'function') pendingFollowUpCallback = onSynced;
+    return;
+  }
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(async () => {
     syncTimer = null;

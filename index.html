@@ -15,6 +15,7 @@
   <title>Kardo — Spaced Repetition</title>
   <meta name="description" content="Private, local-first Spaced Repetition flashcard platform for desktop and mobile." />
   <meta name="theme-color" content="#4f46e5" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Kardo" />
@@ -112,7 +113,7 @@
   <dialog id="deck-dialog" class="modal" closedby="any" aria-labelledby="deck-dialog-title">
     <div class="modal-header">
       <h1 id="deck-dialog-title" class="modal-title" data-i18n="deckModalCreate">ახალი დასტა</h1>
-      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-ghost btn-icon" commandfor="deck-dialog" command="close" aria-label="Close">✕</button>
     </div>
     <form id="deck-form">
       <div class="modal-body">
@@ -130,7 +131,7 @@
         </div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="button" class="btn btn-secondary" commandfor="deck-dialog" command="close" data-i18n="cancelBtn">გაუქმება</button>
         <button type="submit" class="btn btn-primary" data-i18n="saveBtn">შენახვა</button>
       </div>
     </form>
@@ -140,7 +141,7 @@
   <dialog id="card-dialog" class="modal" closedby="closerequest" aria-labelledby="card-dialog-title">
     <div class="modal-header">
       <h1 id="card-dialog-title" class="modal-title" data-i18n="cardModalCreate">ახალი ბარათი</h1>
-      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-ghost btn-icon" commandfor="card-dialog" command="close" aria-label="Close">✕</button>
     </div>
     <form id="card-form">
       <div class="modal-body">
@@ -195,7 +196,8 @@
         <input id="card-image-picker" type="file" accept="image/*" hidden />
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="button" class="btn btn-secondary" commandfor="card-dialog" command="close" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="button" id="card-save-add-btn" class="btn btn-secondary" data-i18n="saveAndAddBtn">შენახვა + ახალი</button>
         <button type="submit" class="btn btn-primary" data-i18n="saveBtn">შენახვა</button>
       </div>
     </form>
@@ -205,7 +207,7 @@
   <dialog id="bulk-dialog" class="modal" closedby="closerequest" aria-labelledby="bulk-dialog-title">
     <div class="modal-header">
       <h1 id="bulk-dialog-title" class="modal-title" data-i18n="bulkTitle">სწრაფი Bulk იმპორტი</h1>
-      <button type="button" class="btn btn-ghost btn-icon" onclick="this.closest('dialog').close()" aria-label="Close">✕</button>
+      <button type="button" class="btn btn-ghost btn-icon" commandfor="bulk-dialog" command="close" aria-label="Close">✕</button>
     </div>
     <form id="bulk-form">
       <div class="modal-body">
@@ -216,7 +218,7 @@
           </label>
           <label class="field">
             <span class="field-label" data-i18n="bulkTagsLabel">საერთო ტეგები (არასავალდებულო)</span>
-            <input id="bulk-tags-input" type="text" class="input" placeholder="exam, ch1" />
+            <input id="bulk-tags-input" type="text" class="input" data-i18n-placeholder="cardTagsPlaceholder" placeholder="exam, ch1" />
           </label>
         </div>
 
@@ -229,7 +231,7 @@
         <div id="bulk-preview-count" class="pill pill-due" style="align-self:flex-start;"></div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-secondary" onclick="this.closest('dialog').close()" data-i18n="cancelBtn">გაუქმება</button>
+        <button type="button" class="btn btn-secondary" commandfor="bulk-dialog" command="close" data-i18n="cancelBtn">გაუქმება</button>
         <button type="submit" class="btn btn-primary" data-i18n="bulkImportSubmit">იმპორტი</button>
       </div>
     </form>

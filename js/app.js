@@ -18,6 +18,7 @@ import {
   importAllData,
   clearAllData,
   loadSampleDeckData,
+  ensureAiStarterDeck,
   requestPersistentStorage,
   isStoragePersisted,
   getLastBackupAt
@@ -30,16 +31,24 @@ import {
   syncWithCloud,
   scheduleCloudSync
 } from './sync.js';
-import { escapeHtml, renderMarkdown } from './markdown.js';
+import { escapeHtml, renderMarkdown, hasClozeSyntax } from './markdown.js';
 import { parseBulkText, compressImage } from './importer.js';
 import { renderDecksView } from './views/decksView.js';
-import { renderStudyView, createStudySession, applyRatingToSession } from './views/studyView.js';
+import {
+  renderStudyView,
+  createStudySession,
+  applyRatingToSession,
+  applyPracticeStepToSession
+} from './views/studyView.js';
 import { renderCardsView } from './views/cardsView.js';
 import { renderStatsView } from './views/statsView.js';
 
 const THEME_KEY = 'kardo_theme';
 const LANG_KEY = 'kardo_lang';
 const DECK_COLORS = ['#4f46e5', '#059669', '#2563eb', '#d97706', '#dc2626', '#7c3aed', '#0891b2'];
+
+let ratingInFlight = false;
+let activeCardTextarea = null;
 
 const state = {
   view: 'decks', // 'decks' | 'study' | 'cards' | 'stats'
@@ -267,50 +276,58 @@ const actions = {
 
   async rateCurrentCard(rating) {
     const session = state.studySession;
-    if (!session || session.queue.length === 0 || !session.revealed) return;
+    if (ratingInFlight || !session || session.queue.length === 0 || !session.revealed) return;
+    ratingInFlight = true;
 
-    const { previousCard, updatedCard, wasRequeued } = applyRatingToSession(session, rating, new Date());
-    const { log } = await recordReview(updatedCard, rating, new Date());
-    session.undoStack.push({ previousCard, logId: log.id, wasRequeued });
+    try {
+      const now = new Date();
+      const { previousCard, updatedCard, wasRequeued } = applyRatingToSession(session, rating, now);
+      const { log } = await recordReview(updatedCard, rating, now);
+      session.undoStack.push({ previousCard, logId: log.id, wasRequeued, isPractice: false });
 
-    await refreshData();
-    renderApp();
-    queueCloudSync();
+      await refreshData();
+      renderApp();
+      queueCloudSync();
+    } finally {
+      ratingInFlight = false;
+    }
   },
 
   async undoLastReview() {
     const session = state.studySession;
-    if (!session || session.undoStack.length === 0) return;
+    if (ratingInFlight || !session || session.undoStack.length === 0) return;
+    ratingInFlight = true;
 
-    const entry = session.undoStack.pop();
-    if (entry.wasRequeued) {
-      // Remove the re-queued copy from the tail
-      const idx = session.queue.findLastIndex((c) => c.id === entry.previousCard.id);
-      if (idx !== -1) session.queue.splice(idx, 1);
-    } else {
-      session.completedCount = Math.max(0, session.completedCount - 1);
+    try {
+      const entry = session.undoStack.pop();
+      if (entry.wasRequeued) {
+        // Remove the re-queued copy from the tail
+        const idx = session.queue.findLastIndex((c) => c.id === entry.previousCard.id);
+        if (idx !== -1) session.queue.splice(idx, 1);
+      } else {
+        session.completedCount = Math.max(0, session.completedCount - 1);
+      }
+
+      session.revealed = true;
+
+      if (!entry.isPractice) {
+        const restored = await undoReview(entry.previousCard, entry.logId);
+        session.queue.unshift(restored);
+        await refreshData();
+        queueCloudSync();
+      } else {
+        session.queue.unshift(entry.previousCard);
+      }
+      showToast(t(state.lang, 'toastUndo'));
+      renderApp();
+    } finally {
+      ratingInFlight = false;
     }
-
-    session.queue.unshift(entry.previousCard);
-    session.revealed = true;
-
-    await undoReview(entry.previousCard, entry.logId);
-    await refreshData();
-    showToast(t(state.lang, 'toastUndo'));
-    renderApp();
-    queueCloudSync();
   },
 
   advancePracticeCard(requeue) {
     const session = state.studySession;
-    if (!session || session.queue.length === 0) return;
-    const card = session.queue.shift();
-    if (requeue) {
-      session.queue.push(card);
-    } else {
-      session.completedCount++;
-    }
-    session.revealed = false;
+    if (!applyPracticeStepToSession(session, requeue)) return;
     renderApp();
   },
 
@@ -407,14 +424,36 @@ const actions = {
     frontInput.value = existing?.front || '';
     backInput.value = existing?.back || '';
     tagsInput.value = (existing?.tags || []).join(', ');
+    activeCardTextarea = frontInput;
+
+    const saveAddBtn = document.getElementById('card-save-add-btn');
+    if (saveAddBtn) {
+      saveAddBtn.hidden = Boolean(existing);
+    }
 
     syncCardModalUI();
+    syncCardModalImages();
     dialog.showModal();
   },
 
   async deleteCard(cardId) {
     if (!window.confirm(t(state.lang, 'confirmDeleteCard'))) return;
     await deleteCardCascade(cardId);
+
+    if (state.studySession) {
+      const wasHead = state.studySession.queue[0]?.id === cardId;
+      const beforeLen = state.studySession.queue.length;
+      state.studySession.queue = state.studySession.queue.filter((c) => c.id !== cardId);
+      if (state.studySession.queue.length < beforeLen) {
+        state.studySession.initialCount = Math.max(
+          state.studySession.completedCount,
+          state.studySession.initialCount - 1
+        );
+      }
+      state.studySession.undoStack = state.studySession.undoStack.filter((e) => e.previousCard.id !== cardId);
+      if (wasHead) state.studySession.revealed = false;
+    }
+
     await refreshData();
     showToast(t(state.lang, 'toastDeleted'));
     renderApp();
@@ -502,6 +541,7 @@ const actions = {
     await refreshData();
     showToast(t(state.lang, 'toastDeleted'));
     renderApp();
+    queueCloudSync();
   }
 };
 
@@ -526,7 +566,9 @@ function syncCardModalUI() {
   previewEl.innerHTML = frontHtml
     ? `${frontHtml}${backHtml ? `<hr class="card-divider"/>${backHtml}` : ''}`
     : `<span class="field-hint">${escapeHtml(t(lang, 'livePreviewLabel'))}</span>`;
+}
 
+function syncCardModalImages() {
   renderImageThumb('front', state.cardModalFrontImage);
   renderImageThumb('back', state.cardModalBackImage);
 }
@@ -535,7 +577,7 @@ function renderImageThumb(side, dataUrl) {
   const wrap = document.getElementById(`card-${side}-img-preview`);
   if (!wrap) return;
   if (!dataUrl) {
-    wrap.innerHTML = '';
+    wrap.replaceChildren();
     return;
   }
   wrap.innerHTML = `
@@ -587,6 +629,14 @@ function setupDialogs() {
   for (const dialog of document.querySelectorAll('dialog')) {
     dialog.addEventListener('close', () => {
       dialog.returnValue = '';
+    });
+  }
+
+  if (!('commandForElement' in HTMLButtonElement.prototype)) {
+    document.querySelectorAll('[commandfor][command="close"]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.getElementById(btn.getAttribute('commandfor'))?.close();
+      });
     });
   }
 
@@ -643,7 +693,18 @@ function setupDialogs() {
   const typeSelect = document.getElementById('card-type-select');
   const imagePicker = document.getElementById('card-image-picker');
 
-  frontInput.oninput = syncCardModalUI;
+  frontInput.onfocus = () => {
+    activeCardTextarea = frontInput;
+  };
+  backInput.onfocus = () => {
+    activeCardTextarea = backInput;
+  };
+  frontInput.oninput = () => {
+    if (typeSelect.value !== 'cloze' && hasClozeSyntax(frontInput.value)) {
+      typeSelect.value = 'cloze';
+    }
+    syncCardModalUI();
+  };
   backInput.oninput = syncCardModalUI;
   typeSelect.onchange = syncCardModalUI;
 
@@ -652,11 +713,14 @@ function setupDialogs() {
     const btn = e.target.closest('[data-md-tool]');
     if (!btn) return;
     const tool = btn.dataset.mdTool;
-    if (tool === 'bold') insertAtCursor(frontInput, '**', '**', 'ტექსტი');
-    else if (tool === 'code') insertAtCursor(frontInput, '`', '`', 'code');
-    else if (tool === 'cloze') {
+    const targetInput = activeCardTextarea === backInput ? backInput : frontInput;
+    if (tool === 'bold') {
+      insertAtCursor(targetInput, '**', '**', t(state.lang, 'mdPlaceholderText'));
+    } else if (tool === 'code') {
+      insertAtCursor(targetInput, '`', '`', 'code');
+    } else if (tool === 'cloze') {
       typeSelect.value = 'cloze';
-      insertAtCursor(frontInput, '{{', '}}', 'პასუხი');
+      insertAtCursor(frontInput, '{{', '}}', t(state.lang, 'mdPlaceholderAnswer'));
     } else if (tool === 'image') {
       state.activeImageTarget = 'front';
       imagePicker.click();
@@ -678,7 +742,7 @@ function setupDialogs() {
       const compressed = await compressImage(file);
       if (state.activeImageTarget === 'back') state.cardModalBackImage = compressed;
       else state.cardModalFrontImage = compressed;
-      syncCardModalUI();
+      syncCardModalImages();
       showToast(t(state.lang, 'toastImageAdded'));
     } catch {
       showToast(t(state.lang, 'toastImageError'));
@@ -701,7 +765,7 @@ function setupDialogs() {
             const compressed = await compressImage(file);
             if (side === 'back') state.cardModalBackImage = compressed;
             else state.cardModalFrontImage = compressed;
-            syncCardModalUI();
+            syncCardModalImages();
             showToast(t(state.lang, 'toastImageAdded'));
           } catch {
             showToast(t(state.lang, 'toastImageError'));
@@ -717,27 +781,32 @@ function setupDialogs() {
     if (!rm) return;
     if (rm.dataset.removeImg === 'back') state.cardModalBackImage = null;
     else state.cardModalFrontImage = null;
-    syncCardModalUI();
+    syncCardModalImages();
   });
 
   const cardForm = document.getElementById('card-form');
-  cardForm.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-      e.preventDefault();
-      cardForm.requestSubmit();
-    }
-  });
+  const saveAddBtn = document.getElementById('card-save-add-btn');
 
-  cardForm.onsubmit = async (e) => {
-    e.preventDefault();
+  async function submitCardForm(keepOpen = false) {
     const deckSelect = document.getElementById('card-deck-select');
     const deckId = deckSelect.value || state.decks[0]?.id || '';
     const type = typeSelect.value;
     const front = frontInput.value.trim();
     const back = backInput.value.trim();
+
     if (!front) {
       frontInput.focus();
       showToast(t(state.lang, 'toastCardFrontRequired'));
+      return;
+    }
+    if (type === 'cloze' && !hasClozeSyntax(front)) {
+      frontInput.focus();
+      showToast(t(state.lang, 'toastClozeSyntaxRequired'));
+      return;
+    }
+    if (type === 'basic' && !back && !state.cardModalBackImage) {
+      backInput.focus();
+      showToast(t(state.lang, 'toastCardBackRequired'));
       return;
     }
     if (!deckId) {
@@ -763,20 +832,82 @@ function setupDialogs() {
         tags
       });
 
-      // If edited during active study session, reflect immediately in queue
+      // If edited during active study session, reflect immediately in queue and undo stack
       if (state.studySession) {
-        state.studySession.queue = state.studySession.queue.map((c) => (c.id === saved.id ? saved : c));
+        const movedOutOfScopedDeck =
+          state.studySession.deckId && saved.deckId !== state.studySession.deckId;
+
+        if (movedOutOfScopedDeck) {
+          const wasHead = state.studySession.queue[0]?.id === saved.id;
+          state.studySession.queue = state.studySession.queue.filter((c) => c.id !== saved.id);
+          state.studySession.undoStack = state.studySession.undoStack.filter(
+            (e) => e.previousCard.id !== saved.id
+          );
+          if (wasHead) state.studySession.revealed = false;
+        } else {
+          const patchContent = (c) =>
+            c.id === saved.id
+              ? {
+                  ...c,
+                  deckId: saved.deckId,
+                  type: saved.type,
+                  front: saved.front,
+                  back: saved.back,
+                  frontImage: saved.frontImage,
+                  backImage: saved.backImage,
+                  tags: saved.tags,
+                  updatedAt: saved.updatedAt
+                }
+              : c;
+
+          state.studySession.queue = state.studySession.queue.map(patchContent);
+          state.studySession.undoStack = state.studySession.undoStack.map((entry) => ({
+            ...entry,
+            previousCard: patchContent(entry.previousCard)
+          }));
+        }
       }
 
       await refreshData();
-      cardDialog.close();
       showToast(t(state.lang, 'toastSaved'));
       renderApp();
       queueCloudSync();
+
+      if (keepOpen) {
+        state.editingCardId = null;
+        state.cardModalFrontImage = null;
+        state.cardModalBackImage = null;
+        frontInput.value = '';
+        backInput.value = '';
+        activeCardTextarea = frontInput;
+        syncCardModalUI();
+        syncCardModalImages();
+        frontInput.focus();
+      } else {
+        cardDialog.close();
+      }
     } catch {
       showToast(t(state.lang, 'toastSaveError'));
     }
+  }
+
+  cardForm.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      cardForm.requestSubmit();
+    }
+  });
+
+  cardForm.onsubmit = async (e) => {
+    e.preventDefault();
+    await submitCardForm(false);
   };
+
+  if (saveAddBtn) {
+    saveAddBtn.onclick = async () => {
+      await submitCardForm(true);
+    };
+  }
 
   // Bulk Import Dialog
   const bulkDialog = document.getElementById('bulk-dialog');
@@ -828,6 +959,14 @@ function setupGlobalChromeAndShortcuts() {
   // Language toggles
   document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
     btn.addEventListener('click', () => setLang(state.lang === 'ka' ? 'en' : 'ka'));
+  });
+
+  // Global code copy button handler (works in Study View and Card Live Preview)
+  document.addEventListener('click', (e) => {
+    const copyBtn = e.target.closest('[data-copy-code]');
+    if (!copyBtn) return;
+    const code = copyBtn.closest('.md-code-wrap')?.querySelector('code')?.textContent || '';
+    actions.copyCode(code);
   });
 
   // Cross-tab theme synchronization
@@ -886,6 +1025,7 @@ async function init() {
   setupDialogs();
   setupGlobalChromeAndShortcuts();
 
+  await ensureAiStarterDeck(state.lang);
   await refreshData();
   renderApp();
 

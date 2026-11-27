@@ -48,6 +48,15 @@ export function addLocalDays(baseDate, days) {
 }
 
 /**
+ * Checks whether a card has never been reviewed yet.
+ * @param {object} card
+ * @returns {boolean}
+ */
+export function isCardNew(card) {
+  return (card?.repetitions || 0) === 0 && !card?.lastReviewedAt;
+}
+
+/**
  * Checks whether a card is currently due for review on the local calendar date.
  * @param {object} card
  * @param {Date} [now]
@@ -59,12 +68,33 @@ export function isCardDue(card, now = new Date()) {
 }
 
 /**
+ * Checks whether an already-studied card is due for review on the local calendar date.
+ * @param {object} card
+ * @param {Date} [now]
+ * @returns {boolean}
+ */
+export function isReviewDue(card, now = new Date()) {
+  return !isCardNew(card) && isCardDue(card, now);
+}
+
+/**
  * Checks whether a card is considered mastered (interval >= 21 days).
  * @param {object} card
  * @returns {boolean}
  */
 export function isCardMastered(card) {
   return (card?.interval || 0) >= 21;
+}
+
+/**
+ * Returns the maturity bucket for a card.
+ * @param {object} card
+ * @returns {'new'|'learning'|'mastered'}
+ */
+export function getCardMaturity(card) {
+  if (isCardNew(card)) return 'new';
+  if (isCardMastered(card)) return 'mastered';
+  return 'learning';
 }
 
 /**
@@ -83,6 +113,7 @@ export function calculateSM2(card, rating, now = new Date()) {
   const prevInterval = Number(card?.interval) || 0;
   const prevEase = Number(card?.easeFactor) || DEFAULT_EASE;
   const prevLapses = Number(card?.lapses) || 0;
+  const firstExposure = isCardNew(card);
 
   let repetitions = prevReps;
   let interval = prevInterval;
@@ -92,38 +123,43 @@ export function calculateSM2(card, rating, now = new Date()) {
   if (rating === RATINGS.AGAIN) {
     repetitions = 0;
     interval = 0;
-    easeFactor = Math.max(MIN_EASE, +(prevEase - 0.2).toFixed(2));
-    lapses = prevLapses + 1;
-  } else if (rating === RATINGS.HARD) {
-    if (prevReps === 0) {
-      interval = 1;
-    } else if (prevReps === 1) {
-      interval = 3;
+    if (firstExposure) {
+      easeFactor = Math.max(MIN_EASE, +prevEase.toFixed(2));
     } else {
-      interval = Math.max(prevInterval + 1, Math.round(prevInterval * 1.2));
+      easeFactor = Math.max(MIN_EASE, +(prevEase - 0.2).toFixed(2));
+      lapses = prevLapses + 1;
     }
-    repetitions = prevReps + 1;
-    easeFactor = Math.max(MIN_EASE, +(prevEase - 0.15).toFixed(2));
-  } else if (rating === RATINGS.GOOD) {
+  } else {
+    let hardInterval;
+    let goodInterval;
+    let easyInterval;
+
     if (prevReps === 0) {
-      interval = 1;
+      hardInterval = 1;
+      goodInterval = 3;
+      easyInterval = 5;
     } else if (prevReps === 1) {
-      interval = 6;
+      hardInterval = Math.max(prevInterval + 1, 4);
+      goodInterval = Math.max(hardInterval + 2, 6);
+      easyInterval = Math.max(goodInterval + 3, 10);
     } else {
-      interval = Math.max(prevInterval + 1, Math.round(prevInterval * prevEase));
+      hardInterval = Math.max(prevInterval + 1, Math.round(prevInterval * 1.2));
+      goodInterval = Math.max(hardInterval + 1, Math.round(prevInterval * prevEase));
+      easyInterval = Math.max(goodInterval + 1, Math.round(prevInterval * prevEase * 1.3));
     }
+
     repetitions = prevReps + 1;
-    easeFactor = Math.max(MIN_EASE, +prevEase.toFixed(2));
-  } else if (rating === RATINGS.EASY) {
-    if (prevReps === 0) {
-      interval = 4;
-    } else if (prevReps === 1) {
-      interval = 8;
-    } else {
-      interval = Math.max(prevInterval + 2, Math.round(prevInterval * prevEase * 1.3));
+
+    if (rating === RATINGS.HARD) {
+      interval = hardInterval;
+      easeFactor = Math.max(MIN_EASE, +(prevEase - 0.15).toFixed(2));
+    } else if (rating === RATINGS.GOOD) {
+      interval = goodInterval;
+      easeFactor = Math.max(MIN_EASE, +prevEase.toFixed(2));
+    } else if (rating === RATINGS.EASY) {
+      interval = easyInterval;
+      easeFactor = Math.max(MIN_EASE, +(prevEase + 0.15).toFixed(2));
     }
-    repetitions = prevReps + 1;
-    easeFactor = Math.max(MIN_EASE, +(prevEase + 0.15).toFixed(2));
   }
 
   const dueDate = interval === 0

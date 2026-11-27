@@ -4,14 +4,7 @@
 
 import { t } from '../i18n.js';
 import { escapeHtml, stripFormattingPreview } from '../markdown.js';
-import { isCardDue, isCardMastered } from '../sm2.js';
-
-function getCardStatus(card, now) {
-  if ((card.repetitions || 0) === 0 && !card.lastReviewedAt) return 'new';
-  if (isCardMastered(card)) return 'mastered';
-  if (isCardDue(card, now)) return 'due';
-  return 'learning';
-}
+import { getCardMaturity, isReviewDue } from '../sm2.js';
 
 export function renderCardsView(container, ctx) {
   const { decks, cards, lang, filters, actions } = ctx;
@@ -82,10 +75,9 @@ export function renderCardsView(container, ctx) {
       if (filters.tag !== 'all' && !(card.tags || []).includes(filters.tag)) return false;
 
       if (filters.status !== 'all') {
-        const st = getCardStatus(card, now);
         if (filters.status === 'due') {
-          if (!isCardDue(card, now)) return false;
-        } else if (st !== filters.status) {
+          if (!isReviewDue(card, now)) return false;
+        } else if (getCardMaturity(card) !== filters.status) {
           return false;
         }
       }
@@ -114,15 +106,14 @@ export function renderCardsView(container, ctx) {
         ${filtered
           .map((card) => {
             const deck = deckMap.get(card.deckId);
-            const status = getCardStatus(card, now);
-            const statusKey =
-              status === 'new'
+            const maturity = getCardMaturity(card);
+            const due = isReviewDue(card, now);
+            const maturityKey =
+              maturity === 'new'
                 ? 'statusNew'
-                : status === 'mastered'
+                : maturity === 'mastered'
                   ? 'statusMastered'
-                  : status === 'due'
-                    ? 'statusDue'
-                    : 'statusLearning';
+                  : 'statusLearning';
 
             return `
               <article class="card-row" data-card-id="${escapeHtml(card.id)}">
@@ -135,7 +126,8 @@ export function renderCardsView(container, ctx) {
                   }
                   <div class="card-row-meta">
                     ${deck ? `<span class="pill">${escapeHtml(deck.name)}</span>` : ''}
-                    <span class="pill ${status === 'due' ? 'pill-due' : status === 'new' ? 'pill-new' : ''}">${escapeHtml(t(lang, statusKey))}</span>
+                    <span class="pill ${maturity === 'new' ? 'pill-new' : ''}">${escapeHtml(t(lang, maturityKey))}</span>
+                    ${due ? `<span class="pill pill-due">${escapeHtml(t(lang, 'statusDue'))}</span>` : ''}
                     ${card.type === 'cloze' ? '<span class="pill">Cloze</span>' : ''}
                     ${card.frontImage || card.backImage ? '<span class="pill">🖼️</span>' : ''}
                     ${(card.tags || []).map((tg) => `<span class="tag-chip">#${escapeHtml(tg)}</span>`).join('')}

@@ -4,10 +4,10 @@ A fast, private, zero-build Spaced Repetition flashcard platform for web and mob
 
 ## Features
 - **Local-First & Private:** All decks, cards, images, and review logs stay in your browser's `IndexedDB` (`navigator.storage.persist()` requested).
-- **Card Formats:** Basic Flashcards (XSS-safe Markdown + fenced code blocks with Copy button), Cloze Deletions (`{{answer}}` / `{{answer::hint}}`), compressed images (Paste or Upload), and fast **Bulk Import** (`::`, `|`, TSV, or Cloze).
-- **SM-2 Scheduling + Study UX:** 4-button rating (`Again`, `Hard`, `Good`, `Easy`) with interval previews, `Again` intra-session re-queueing, **Undo (`Ctrl+Z`)**, **Quick Edit (`E`)**, and **Practice Mode** when `Due = 0`.
-- **Progress Tracking:** Local-timezone-safe daily Streak, Best Streak, 30-day Retention %, Card Maturity bar, and 16-week GitHub-style Activity Heatmap.
-- **Sync & Backup:** One-click Full JSON Export/Import (`Merge` or `Replace`) and single-deck JSON Export to transfer between desktop and mobile.
+- **Card Formats:** Basic Flashcards (XSS-safe Markdown + fenced code blocks with Copy button), Cloze Deletions (`{{answer}}` / `{{answer::hint}}` with auto-detection), compressed images (Paste or Upload), **Save & Add Another**, and fast **Bulk Import** (`::`, `|`, TSV, or Cloze).
+- **SM-2 Scheduling + Study UX:** 4-button rating (`Again`, `Hard`, `Good`, `Easy`) with monotonically distinct intervals (`1d / 3d / 5d` on first review, penalty-free `Again` for new cards), Review-Due-first then chronological New card ordering, `Again` intra-session re-queueing, **Undo (`Ctrl+Z`)**, **Quick Edit (`E`)**, **Delete**, and shuffled **Practice Mode**.
+- **Progress Tracking:** Local-timezone-safe daily Streak, Best Streak, 30-day Retention % (by unique card-day outcome), Card Maturity bar, and 16-week GitHub-style Activity Heatmap.
+- **Sync & Backup:** Two-way Cloud Sync (`/api/sync` backed by Private Vercel Blob storage with tombstone support), plus one-click Full JSON Export/Import (`Merge` or `Replace`) and single-deck JSON Export.
 - **Bilingual & Themeable:** Georgian (`KA`) & English (`EN`), System/Light/Dark themes, and installable offline PWA.
 
 ## Running Locally

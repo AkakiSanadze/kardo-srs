@@ -51,6 +51,13 @@ test('Cloze rendering hides answers with optional hints and reveals them on flip
 });
 
 test('stripFormattingPreview produces clean plain-text preview', () => {
-  const preview = stripFormattingPreview('**Hello** `code` {{Tbilisi::city}}');
-  assert.equal(preview, 'Hello code [Tbilisi]');
+  const preview = stripFormattingPreview('**Hello** `code` {{Tbilisi::city}} {{https://example.com::URL}}');
+  assert.equal(preview, 'Hello code [Tbilisi] [https://example.com]');
+});
+
+test('renderMarkdown supports c++/c# and trailing spaces in fenced code blocks', () => {
+  const md = '```c++  \n  int x = 1;\n```';
+  const html = renderMarkdown(md);
+  assert.equal(html.includes('<span class="code-lang">c++</span>'), true);
+  assert.equal(html.includes('<pre class="md-pre"><code>  int x = 1;</code></pre>'), true);
 });

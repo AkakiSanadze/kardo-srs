@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computeStats } from '../js/stats.js';
+import { computeStats, computeCurrentStreak } from '../js/stats.js';
 
 test('computeStats calculates currentStreak (today/yesterday), bestStreak, retention, and maturity', () => {
   const today = new Date(2026, 10, 25, 18, 0, 0);
@@ -16,7 +16,7 @@ test('computeStats calculates currentStreak (today/yesterday), bestStreak, reten
     { id: 'l1', cardId: 'c3', rating: 3, dateKey: '2026-10-01' },
     { id: 'l2', cardId: 'c3', rating: 3, dateKey: '2026-10-02' },
     { id: 'l3', cardId: 'c3', rating: 4, dateKey: '2026-10-03' },
-    // Current 2-day streak (yesterday + today)
+    // Current 2-day streak (yesterday + today); l4=1 followed by retry l5=3 on same card/day
     { id: 'l4', cardId: 'c2', rating: 1, dateKey: '2026-11-24' },
     { id: 'l5', cardId: 'c2', rating: 3, dateKey: '2026-11-24' },
     { id: 'l6', cardId: 'c2', rating: 3, dateKey: '2026-11-25' }
@@ -25,9 +25,10 @@ test('computeStats calculates currentStreak (today/yesterday), bestStreak, reten
   const stats = computeStats(cards, logs, today);
   assert.equal(stats.reviewedToday, 1);
   assert.equal(stats.currentStreak, 2);
+  assert.equal(computeCurrentStreak(logs, today), 2);
   assert.equal(stats.bestStreak, 3);
-  // Last 30 days: 3 logs (l4=1, l5=3, l6=3) -> 2/3 passed = 67%
-  assert.equal(stats.retentionRate, 67);
+  // Last 30 days: 2 unique (cardId, dateKey) outcomes -> 2026-11-24 failed (Again), 2026-11-25 passed -> 1/2 = 50%
+  assert.equal(stats.retentionRate, 50);
   assert.deepEqual(stats.maturity, { new: 1, learning: 1, mastered: 1 });
   assert.equal(stats.heatmap.length, 112);
   assert.equal(stats.heatmap[stats.heatmap.length - 1].dateKey, '2026-11-25');

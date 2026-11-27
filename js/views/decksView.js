@@ -4,14 +4,30 @@
 
 import { t } from '../i18n.js';
 import { escapeHtml } from '../markdown.js';
-import { isCardDue, isCardMastered } from '../sm2.js';
-import { computeStats } from '../stats.js';
+import { isCardNew, isReviewDue, isCardMastered } from '../sm2.js';
+import { computeCurrentStreak } from '../stats.js';
 
 export function renderDecksView(container, ctx) {
   const { decks, cards, reviewLogs, lang, actions } = ctx;
   const now = new Date();
-  const stats = computeStats(cards, reviewLogs, now);
-  const totalDue = cards.filter((c) => isCardDue(c, now)).length;
+  const streak = computeCurrentStreak(reviewLogs, now);
+
+  const cardsByDeck = new Map();
+  let totalReviewDue = 0;
+  let totalNew = 0;
+
+  for (const c of cards) {
+    let list = cardsByDeck.get(c.deckId);
+    if (!list) {
+      list = [];
+      cardsByDeck.set(c.deckId, list);
+    }
+    list.push(c);
+    if (isCardNew(c)) totalNew++;
+    else if (isReviewDue(c, now)) totalReviewDue++;
+  }
+
+  const totalActionable = totalReviewDue + totalNew;
 
   container.innerHTML = `
     <header class="page-header">
@@ -26,18 +42,24 @@ export function renderDecksView(container, ctx) {
     <section class="hero-summary">
       <div class="hero-metrics">
         <div class="metric-item">
-          <span class="metric-value" data-testid="total-due-count">${totalDue}</span>
+          <span class="metric-value" data-testid="total-due-count">${totalReviewDue}</span>
           <span class="metric-label">${escapeHtml(t(lang, 'dueTodayBadge'))}</span>
         </div>
         <div class="metric-item">
-          <span class="metric-value">${stats.currentStreak} <span style="font-size:1rem">🔥</span></span>
+          <span class="metric-value" data-testid="total-new-count">${totalNew}</span>
+          <span class="metric-label">${escapeHtml(t(lang, 'deckNew'))}</span>
+        </div>
+        <div class="metric-item">
+          <span class="metric-value">${streak} <span style="font-size:1rem">🔥</span></span>
           <span class="metric-label">${escapeHtml(t(lang, 'streakBadge'))}</span>
         </div>
       </div>
       ${
-        totalDue > 0
-          ? `<button type="button" class="btn btn-primary" data-action="study-all">${escapeHtml(t(lang, 'studyAllBtn'))} (${totalDue})</button>`
-          : ''
+        totalActionable > 0
+          ? `<button type="button" class="btn btn-primary" data-action="study-all">${escapeHtml(t(lang, 'studyAllBtn'))} (${totalActionable})</button>`
+          : cards.length > 0
+            ? `<button type="button" class="btn btn-secondary" data-action="practice-all">${escapeHtml(t(lang, 'practiceAllBtn'))}</button>`
+            : ''
       }
     </section>
 
@@ -54,7 +76,7 @@ export function renderDecksView(container, ctx) {
           </div>
         </section>
       `
-        : `<section class="deck-grid">${decks.map((deck) => renderDeckCard(deck, cards, lang, now)).join('')}</section>`
+        : `<section class="deck-grid">${decks.map((deck) => renderDeckCard(deck, cardsByDeck.get(deck.id) || [], lang, now)).join('')}</section>`
     }
   `;
 
@@ -66,9 +88,11 @@ export function renderDecksView(container, ctx) {
 
     if (action === 'open-new-deck') actions.openDeckModal();
     else if (action === 'open-new-card') actions.openCardModal();
+    else if (action === 'add-card-to-deck' && deckId) actions.openCardModal(null, deckId);
     else if (action === 'open-bulk') actions.openBulkModal();
     else if (action === 'load-sample') actions.loadSampleDeck();
     else if (action === 'study-all') actions.startStudy(null, 'due');
+    else if (action === 'practice-all') actions.startStudy(null, 'practice');
     else if (action === 'study-deck' && deckId) actions.startStudy(deckId, 'due');
     else if (action === 'practice-deck' && deckId) actions.startStudy(deckId, 'practice');
     else if (action === 'edit-deck' && deckId) actions.openDeckModal(deckId);
@@ -77,20 +101,27 @@ export function renderDecksView(container, ctx) {
   };
 }
 
-function renderDeckCard(deck, allCards, lang, now) {
-  const deckCards = allCards.filter((c) => c.deckId === deck.id);
-  const dueCount = deckCards.filter((c) => isCardDue(c, now)).length;
-  const newCount = deckCards.filter((c) => (c.repetitions || 0) === 0 && !c.lastReviewedAt).length;
-  const masteredCount = deckCards.filter((c) => isCardMastered(c)).length;
+function renderDeckCard(deck, deckCards, lang, now) {
+  let dueReviewCount = 0;
+  let newCount = 0;
+  let masteredCount = 0;
+
+  for (const c of deckCards) {
+    if (isCardNew(c)) newCount++;
+    else if (isReviewDue(c, now)) dueReviewCount++;
+    if (isCardMastered(c)) masteredCount++;
+  }
+
+  const actionableCount = dueReviewCount + newCount;
   const progressPct = deckCards.length > 0 ? Math.round((masteredCount / deckCards.length) * 100) : 0;
 
   let primaryBtn = '';
-  if (dueCount > 0) {
-    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-action="study-deck" data-deck-id="${escapeHtml(deck.id)}">${escapeHtml(t(lang, 'deckStudy'))} (${dueCount})</button>`;
+  if (actionableCount > 0) {
+    primaryBtn = `<button type="button" class="btn btn-primary btn-sm" data-action="study-deck" data-deck-id="${escapeHtml(deck.id)}">${escapeHtml(t(lang, 'deckStudy'))} (${actionableCount})</button>`;
   } else if (deckCards.length > 0) {
     primaryBtn = `<button type="button" class="btn btn-secondary btn-sm" data-action="practice-deck" data-deck-id="${escapeHtml(deck.id)}">${escapeHtml(t(lang, 'deckPractice'))}</button>`;
   } else {
-    primaryBtn = `<span class="field-hint">${escapeHtml(t(lang, 'deckAllCaughtUp'))}</span>`;
+    primaryBtn = `<button type="button" class="btn btn-secondary btn-sm" data-action="add-card-to-deck" data-deck-id="${escapeHtml(deck.id)}">${escapeHtml(t(lang, 'deckAddCardBtn'))}</button>`;
   }
 
   return `
@@ -111,8 +142,8 @@ function renderDeckCard(deck, allCards, lang, now) {
       </div>
 
       <div class="deck-counts">
-        <span class="pill pill-due">${escapeHtml(t(lang, 'deckDue'))}: ${dueCount}</span>
-        <span class="pill pill-new">${escapeHtml(t(lang, 'deckNew'))}: ${newCount}</span>
+        <span class="pill ${dueReviewCount > 0 ? 'pill-due' : ''}">${escapeHtml(t(lang, 'deckDue'))}: ${dueReviewCount}</span>
+        <span class="pill ${newCount > 0 ? 'pill-new' : ''}">${escapeHtml(t(lang, 'deckNew'))}: ${newCount}</span>
         <span class="pill">${escapeHtml(t(lang, 'deckTotal'))}: ${deckCards.length}</span>
       </div>
 

@@ -75,11 +75,11 @@ export function validateBackupPayload(raw) {
 
   const today = toLocalDateKey();
   const decks = parsed.decks
-    .filter((d) => d && typeof d === 'object' && d.id && d.name)
+    .filter((d) => d && typeof d === 'object' && d.id && String(d.name ?? '').trim())
     .map((d) => ({
       id: String(d.id),
-      name: String(d.name),
-      description: String(d.description || ''),
+      name: String(d.name).trim(),
+      description: String(d.description || '').trim(),
       color: String(d.color || '#4f46e5'),
       createdAt: d.createdAt || new Date().toISOString(),
       updatedAt: d.updatedAt || new Date().toISOString()
@@ -88,20 +88,20 @@ export function validateBackupPayload(raw) {
   const deckIds = new Set(decks.map((d) => d.id));
 
   const cards = parsed.cards
-    .filter((c) => c && typeof c === 'object' && c.id && c.deckId && c.front)
+    .filter((c) => c && typeof c === 'object' && c.id && c.deckId && String(c.front ?? '').trim())
     .map((c) => ({
       id: String(c.id),
       deckId: String(c.deckId),
       type: c.type === 'cloze' ? 'cloze' : 'basic',
-      front: String(c.front),
-      back: String(c.back || ''),
+      front: String(c.front).trim(),
+      back: String(c.back || '').trim(),
       frontImage: c.frontImage ? String(c.frontImage) : null,
       backImage: c.backImage ? String(c.backImage) : null,
       tags: Array.isArray(c.tags) ? c.tags.map((t) => String(t).trim()).filter(Boolean) : [],
-      repetitions: Number(c.repetitions) || 0,
-      interval: Number(c.interval) || 0,
-      easeFactor: Number(c.easeFactor) || 2.5,
-      lapses: Number(c.lapses) || 0,
+      repetitions: Math.max(0, Math.floor(Number(c.repetitions) || 0)),
+      interval: Math.max(0, Math.floor(Number(c.interval) || 0)),
+      easeFactor: Math.max(1.3, Number(c.easeFactor) || 2.5),
+      lapses: Math.max(0, Math.floor(Number(c.lapses) || 0)),
       dueDate: typeof c.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.dueDate) ? c.dueDate : today,
       lastReviewedAt: c.lastReviewedAt || null,
       createdAt: c.createdAt || new Date().toISOString(),
@@ -109,17 +109,22 @@ export function validateBackupPayload(raw) {
     }))
     .filter((c) => deckIds.has(c.deckId));
 
+  const cardIds = new Set(cards.map((c) => c.id));
+
   const reviewLogs = Array.isArray(parsed.reviewLogs)
     ? parsed.reviewLogs
-        .filter((l) => l && typeof l === 'object' && l.id && l.cardId && l.dateKey)
-        .map((l) => ({
-          id: String(l.id),
-          cardId: String(l.cardId),
-          deckId: l.deckId ? String(l.deckId) : '',
-          rating: Number(l.rating) || 3,
-          dateKey: String(l.dateKey),
-          reviewedAt: l.reviewedAt || new Date().toISOString()
-        }))
+        .filter((l) => l && typeof l === 'object' && l.id && l.cardId && l.dateKey && cardIds.has(String(l.cardId)))
+        .map((l) => {
+          const ratingNum = Number(l.rating);
+          return {
+            id: String(l.id),
+            cardId: String(l.cardId),
+            deckId: l.deckId ? String(l.deckId) : '',
+            rating: [1, 2, 3, 4].includes(ratingNum) ? ratingNum : 3,
+            dateKey: String(l.dateKey),
+            reviewedAt: l.reviewedAt || new Date().toISOString()
+          };
+        })
     : [];
 
   const deletedIds = normalizeDeletedIds(parsed.deletedIds);
@@ -130,20 +135,56 @@ export function validateBackupPayload(raw) {
 /**
  * Computes the resulting collections after importing a validated payload in `merge` or `replace` mode.
  */
-export function planImportMerge(existing, incoming, mode = 'merge') {
+export function planImportMerge(existing, incoming, mode = 'merge', nowIso = new Date().toISOString()) {
+  const existingDeleted = normalizeDeletedIds(existing?.deletedIds);
+  const incomingDeleted = normalizeDeletedIds(incoming?.deletedIds);
+
   if (mode === 'replace') {
+    const incomingDeckIds = new Set(incoming.decks.map((d) => d.id));
+    const incomingCardIds = new Set(incoming.cards.map((c) => c.id));
+    const incomingLogIds = new Set(incoming.reviewLogs.map((l) => l.id));
+
+    const deletedIds = { ...existingDeleted, ...incomingDeleted };
+    for (const d of existing?.decks || []) {
+      if (!incomingDeckIds.has(d.id)) deletedIds[d.id] = nowIso;
+    }
+    for (const c of existing?.cards || []) {
+      if (!incomingCardIds.has(c.id)) deletedIds[c.id] = nowIso;
+    }
+
+    const decks = incoming.decks.map((d) => {
+      const delTs = deletedIds[d.id];
+      delete deletedIds[d.id];
+      return delTs && delTs >= (d.updatedAt || '') ? { ...d, updatedAt: nowIso } : d;
+    });
+    const cards = incoming.cards.map((c) => {
+      const delTs = deletedIds[c.id];
+      delete deletedIds[c.id];
+      return delTs && delTs >= (c.updatedAt || '') ? { ...c, updatedAt: nowIso } : c;
+    });
+    for (const id of incomingLogIds) {
+      delete deletedIds[id];
+    }
+
     return {
-      decks: [...incoming.decks],
-      cards: [...incoming.cards],
+      decks,
+      cards,
       reviewLogs: [...incoming.reviewLogs],
-      deletedIds: normalizeDeletedIds(incoming.deletedIds),
+      deletedIds,
       stats: {
-        decksAdded: incoming.decks.length,
-        cardsAdded: incoming.cards.length,
+        decksAdded: decks.length,
+        cardsAdded: cards.length,
         cardsUpdated: 0,
         logsAdded: incoming.reviewLogs.length
       }
     };
+  }
+
+  const deletedIds = { ...existingDeleted };
+  for (const [id, ts] of Object.entries(incomingDeleted)) {
+    if (!deletedIds[id] || ts > deletedIds[id]) {
+      deletedIds[id] = ts;
+    }
   }
 
   const deckMap = new Map((existing.decks || []).map((d) => [d.id, d]));
@@ -151,7 +192,11 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
   const logMap = new Map((existing.reviewLogs || []).map((l) => [l.id, l]));
 
   let decksAdded = 0;
-  for (const d of incoming.decks) {
+  for (const rawDeck of incoming.decks) {
+    const delTs = deletedIds[rawDeck.id];
+    delete deletedIds[rawDeck.id];
+    const d = delTs && delTs >= (rawDeck.updatedAt || '') ? { ...rawDeck, updatedAt: nowIso } : rawDeck;
+
     if (!deckMap.has(d.id)) {
       decksAdded++;
       deckMap.set(d.id, d);
@@ -165,7 +210,11 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
 
   let cardsAdded = 0;
   let cardsUpdated = 0;
-  for (const c of incoming.cards) {
+  for (const rawCard of incoming.cards) {
+    const delTs = deletedIds[rawCard.id];
+    delete deletedIds[rawCard.id];
+    const c = delTs && delTs >= (rawCard.updatedAt || '') ? { ...rawCard, updatedAt: nowIso } : rawCard;
+
     if (!cardMap.has(c.id)) {
       cardsAdded++;
       cardMap.set(c.id, c);
@@ -180,6 +229,7 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
 
   let logsAdded = 0;
   for (const l of incoming.reviewLogs) {
+    delete deletedIds[l.id];
     if (!logMap.has(l.id)) {
       logsAdded++;
       logMap.set(l.id, l);
@@ -190,10 +240,7 @@ export function planImportMerge(existing, incoming, mode = 'merge') {
     decks: Array.from(deckMap.values()),
     cards: Array.from(cardMap.values()),
     reviewLogs: Array.from(logMap.values()),
-    deletedIds: {
-      ...normalizeDeletedIds(existing.deletedIds),
-      ...normalizeDeletedIds(incoming.deletedIds)
-    },
+    deletedIds,
     stats: { decksAdded, cardsAdded, cardsUpdated, logsAdded }
   };
 }

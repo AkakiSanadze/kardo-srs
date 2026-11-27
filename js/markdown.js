@@ -89,7 +89,7 @@ export function renderMarkdown(rawText, options = {}) {
 
   // Extract fenced code blocks before escaping/parsing surrounding blocks
   const codeBlocks = [];
-  const withPlaceholders = source.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+  const withPlaceholders = source.replace(/```([^\n`]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     const idx = codeBlocks.length;
     const safeLang = escapeHtml(lang.trim());
     const safeCode = escapeHtml(code.replace(/\n$/, ''));
@@ -168,7 +168,7 @@ export function renderMarkdown(rawText, options = {}) {
 export function stripFormattingPreview(text) {
   return String(text ?? '')
     .replace(/```[\s\S]*?```/g, '[code]')
-    .replace(/\{\{([^:}]+)(?:::[^}]+)?\}\}/g, '[$1]')
+    .replace(/\{\{([\s\S]+?)\}\}/g, (_, inner) => `[${inner.split('::')[0].trim()}]`)
     .replace(/[*_`#]/g, '')
     .replace(/\s+/g, ' ')
     .trim();

@@ -7,7 +7,8 @@ import {
   validateBackupPayload,
   planImportMerge
 } from '../js/backup.js';
-import { buildCardRecord } from '../js/db.js';
+import { buildCardRecord, AI_SAMPLE_CARDS_KA, AI_SAMPLE_CARDS_EN } from '../js/db.js';
+import { hasClozeSyntax } from '../js/markdown.js';
 
 test('createBackupPayload and validateBackupPayload round-trip cleanly', () => {
   const payload = createBackupPayload(
@@ -17,7 +18,10 @@ test('createBackupPayload and validateBackupPayload round-trip cleanly', () => {
         { id: 'c1', deckId: 'd1', front: 'Q', back: 'A', dueDate: '2026-11-25' },
         { id: 'orphan', deckId: 'missing-deck', front: 'X', back: 'Y' }
       ],
-      reviewLogs: [{ id: 'l1', cardId: 'c1', rating: 3, dateKey: '2026-11-25' }]
+      reviewLogs: [
+        { id: 'l1', cardId: 'c1', rating: 3, dateKey: '2026-11-25' },
+        { id: 'l_orphan', cardId: 'orphan', rating: 3, dateKey: '2026-11-25' }
+      ]
     },
     { scope: 'all' }
   );
@@ -25,9 +29,10 @@ test('createBackupPayload and validateBackupPayload round-trip cleanly', () => {
   assert.equal(payload.app, BACKUP_FORMAT);
   const normalized = validateBackupPayload(JSON.stringify(payload));
   assert.equal(normalized.decks.length, 1);
-  // Orphan card without matching deck must be filtered out
+  // Orphan card without matching deck and orphan log without matching card must be filtered out
   assert.equal(normalized.cards.length, 1);
   assert.equal(normalized.reviewLogs.length, 1);
+  assert.equal(normalized.reviewLogs[0].id, 'l1');
 });
 
 test('validateBackupPayload rejects malformed JSON and wrong format', () => {
@@ -71,11 +76,44 @@ test('planImportMerge merges without duplicates and updates newer cards; replace
     logsAdded: 1
   });
 
-  const replaced = planImportMerge(existing, { decks: [incoming.decks[1]], cards: [incoming.cards[1]], reviewLogs: [] }, 'replace');
+  const replaced = planImportMerge(
+    {
+      ...existing,
+      deletedIds: { c_old_deleted: '2026-11-21T00:00:00Z' }
+    },
+    { decks: [incoming.decks[1]], cards: [incoming.cards[1]], reviewLogs: [] },
+    'replace',
+    '2026-11-26T00:00:00Z'
+  );
   assert.equal(replaced.decks.length, 1);
   assert.equal(replaced.decks[0].id, 'd2');
   assert.equal(replaced.cards.length, 1);
   assert.equal(replaced.reviewLogs.length, 0);
+  // Replaced-away items are tombstoned so cloud sync doesn't resurrect them
+  assert.equal(replaced.deletedIds.d1, '2026-11-26T00:00:00Z');
+  assert.equal(replaced.deletedIds.c1, '2026-11-26T00:00:00Z');
+  assert.equal(replaced.deletedIds.d2, undefined);
+  assert.equal(replaced.deletedIds.c2, undefined);
+});
+
+test('planImportMerge merge mode clears tombstones and bumps updatedAt for restored items', () => {
+  const existing = {
+    decks: [],
+    cards: [],
+    reviewLogs: [],
+    deletedIds: { d1: '2026-11-24T00:00:00Z', c1: '2026-11-24T00:00:00Z' }
+  };
+  const incoming = {
+    decks: [{ id: 'd1', name: 'Restored Deck', updatedAt: '2026-11-20T00:00:00Z' }],
+    cards: [{ id: 'c1', deckId: 'd1', front: 'Restored Q', updatedAt: '2026-11-20T00:00:00Z' }],
+    reviewLogs: []
+  };
+
+  const merged = planImportMerge(existing, incoming, 'merge', '2026-11-27T00:00:00Z');
+  assert.equal(merged.deletedIds.d1, undefined);
+  assert.equal(merged.deletedIds.c1, undefined);
+  assert.equal(merged.decks[0].updatedAt, '2026-11-27T00:00:00Z');
+  assert.equal(merged.cards[0].updatedAt, '2026-11-27T00:00:00Z');
 });
 
 test('buildCardRecord creates new cards, preserves SM-2 on edit, allows clearing images, and validates required fields', () => {
@@ -138,4 +176,20 @@ test('buildCardRecord creates new cards, preserves SM-2 on edit, allows clearing
 
   assert.throws(() => buildCardRecord({ deckId: '', front: 'Q' }), /DECK_REQUIRED/);
   assert.throws(() => buildCardRecord({ deckId: 'd1', front: '   ' }), /FRONT_REQUIRED/);
+});
+
+test('AI sample deck contains 50 valid KA and EN cards covering Basic, Cloze, and Code', () => {
+  assert.equal(AI_SAMPLE_CARDS_KA.length, 50);
+  assert.equal(AI_SAMPLE_CARDS_EN.length, 50);
+
+  for (const list of [AI_SAMPLE_CARDS_KA, AI_SAMPLE_CARDS_EN]) {
+    for (const card of list) {
+      assert.ok(card.front && card.front.trim().length > 0);
+      assert.ok(card.back && card.back.trim().length > 0);
+      assert.ok(Array.isArray(card.tags) && card.tags.length > 0);
+      if (card.type === 'cloze') {
+        assert.equal(hasClozeSyntax(card.front), true, `Missing cloze syntax in: ${card.front}`);
+      }
+    }
+  }
 });
